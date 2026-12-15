@@ -420,7 +420,12 @@ resource "aws_ssm_document" "agent_service_bootstrap" {
         action = "aws:runShellScript"
         name   = "bootstrapAgentService"
         inputs = {
-          runCommand = local.agent_service_bootstrap_commands
+          # SSM's default execution timeout is 3600 s, so a hung bootstrap would
+          # outlive CI, which stops waiting after 90 polls x 10 s (about 15 min),
+          # and could overlap the next deploy. A string, here in `inputs`;
+          # another place or type is ignored and the default stays.
+          timeoutSeconds = "900"
+          runCommand     = local.agent_service_bootstrap_commands
         }
       }
     ]

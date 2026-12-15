@@ -192,8 +192,29 @@ resource "aws_dlm_lifecycle_policy" "automation_service_postgres_data" {
 }
 
 locals {
+  # automation_service_image with its tag stripped, so the SSM document's imageTag parameter
+  # can select another tag of the same repository (deploy or roll back by sha).
+  automation_service_image_repo = try(regex("^([^@]*?)(?::[^:/@]+)?(?:@.+)?$", var.automation_service_image)[0], var.automation_service_image)
+
   automation_service_bootstrap_commands = [
     "set -euo pipefail",
+    # Pin by sha (meta#89): the document's optional imageTag parameter
+    # (default `latest`, which is what the association sends) picks the tag
+    # of the automation-service image. CI sends the sha its run built; a
+    # manual send-command with an older sha rolls back (the script also
+    # stops and recreates the Postgres container). Same parameter, pattern
+    # and script as fleet-service's bootstrap. The SSM allowedPattern already
+    # limits it to `latest` or sha-<40 hex>; the case below re-checks after
+    # substitution, first thing, so a malformed value is rejected before any
+    # docker, device or mkfs work. With `latest` the image reference is
+    # exactly var.automation_service_image, as before.
+    "IMAGE_TAG='{{ imageTag }}'",
+    "case \"$IMAGE_TAG\" in latest|sha-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;; *) echo 'FATAL: imageTag must be latest or sha-<40 hex>.' >&2; exit 1 ;; esac",
+    "if [ \"$IMAGE_TAG\" = latest ]; then IMAGE_REF='${var.automation_service_image}'; else IMAGE_REF='${local.automation_service_image_repo}':\"$IMAGE_TAG\"; fi",
+    "echo \"automation-service image: $IMAGE_REF\"",
+    "if [ \"$IMAGE_TAG\" != latest ]; then",
+    "  echo 'NOTE: pinned to '\"$IMAGE_TAG\"'; the container is replaced.'",
+    "fi",
     "cloud-init status --wait >/dev/null 2>&1 || true",
     "DATA_DEVICE_SYMLINK=\"/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${replace(aws_ebs_volume.automation_service_postgres_data.id, "-", "")}\"",
     "DATA_DEVICE=\"\"",
@@ -328,12 +349,12 @@ locals {
     # Pulled before anything is stopped, so a failed pull (set -e) leaves the
     # running service and its database untouched.
     # Image digest before and after the pull, as in auth-service's bootstrap:
-    # the tag is `:latest`, so the SSM command output is what says whether
-    # this run changed the image.
-    "IMAGE_DIGEST_BEFORE=$(docker image inspect --format '{{join .RepoDigests \",\"}}' ${var.automation_service_image} 2>/dev/null || true)",
+    # with the default `latest` tag, the SSM command output is what says
+    # whether this run changed the image.
+    "IMAGE_DIGEST_BEFORE=$(docker image inspect --format '{{join .RepoDigests \",\"}}' \"$IMAGE_REF\" 2>/dev/null || true)",
     "echo \"automation-service image digest before pull: $IMAGE_DIGEST_BEFORE\"",
-    "docker pull ${var.automation_service_image}",
-    "IMAGE_DIGEST_AFTER=$(docker image inspect --format '{{join .RepoDigests \",\"}}' ${var.automation_service_image} 2>/dev/null || true)",
+    "docker pull \"$IMAGE_REF\"",
+    "IMAGE_DIGEST_AFTER=$(docker image inspect --format '{{join .RepoDigests \",\"}}' \"$IMAGE_REF\" 2>/dev/null || true)",
     "echo \"automation-service image digest after pull:  $IMAGE_DIGEST_AFTER\"",
     # Graceful stop (automation-service#46) BEFORE anything else is replaced.
     # `docker stop` sends SIGTERM, which the service now handles: it persists
@@ -354,7 +375,7 @@ locals {
     "docker rm -f automation-service >/dev/null 2>&1 || true",
     # Token verification is auth-service's (decision 21, meta#80); this service
     # holds no Clerk verification key.
-    "docker run -d --name automation-service --restart unless-stopped --network host -e PORT=${var.automation_service_port} -e DATABASE_URL=\"postgres://postgres:$POSTGRES_PASSWORD@localhost:5432/automation\" -e NAVIGATION_SERVICE_URL=http://localhost:${data.terraform_remote_state.navigation_service.outputs.navigation_service_port}/api/navigation/v1 -e AGENT_SERVICE_URL=http://localhost:${data.terraform_remote_state.agent_service.outputs.agent_service_port}/api/agent/v1 -e FLEET_SERVICE_URL=http://localhost:${data.terraform_remote_state.fleet_service.outputs.fleet_service_port}/api/fleet/v1 -e MINING_SHIP_SYMBOL=${var.mining_ship_symbol} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" -e AUTH_M2M_TOKEN_URL=${data.terraform_remote_state.auth_service.outputs.auth_m2m_token_url} -e AUTH_M2M_CALLER_SECRET=\"$AUTH_M2M_CALLER_SECRET\" $ANOMALY_WEBHOOK_DOCKER_ENV ${var.automation_service_image}",
+    "docker run -d --name automation-service --restart unless-stopped --network host -e PORT=${var.automation_service_port} -e DATABASE_URL=\"postgres://postgres:$POSTGRES_PASSWORD@localhost:5432/automation\" -e NAVIGATION_SERVICE_URL=http://localhost:${data.terraform_remote_state.navigation_service.outputs.navigation_service_port}/api/navigation/v1 -e AGENT_SERVICE_URL=http://localhost:${data.terraform_remote_state.agent_service.outputs.agent_service_port}/api/agent/v1 -e FLEET_SERVICE_URL=http://localhost:${data.terraform_remote_state.fleet_service.outputs.fleet_service_port}/api/fleet/v1 -e MINING_SHIP_SYMBOL=${var.mining_ship_symbol} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" -e AUTH_M2M_TOKEN_URL=${data.terraform_remote_state.auth_service.outputs.auth_m2m_token_url} -e AUTH_M2M_CALLER_SECRET=\"$AUTH_M2M_CALLER_SECRET\" $ANOMALY_WEBHOOK_DOCKER_ENV \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 8 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value. With --restart unless-stopped such a
@@ -391,12 +412,28 @@ resource "aws_ssm_document" "automation_service_bootstrap" {
   content = jsonencode({
     schemaVersion = "2.2"
     description   = "Install Docker and run automation-service + its Postgres container on shared EC2 host."
+    # SSM rejects any bare `{{ word }}` that is not a declared parameter (e.g.
+    # `{{end}}`, `{{else}}`); docker --format templates in the script must contain
+    # a dot or a space. `terraform plan` cannot catch this, only apply fails.
+    parameters = {
+      imageTag = {
+        type           = "String"
+        description    = "Tag of the automation-service image to run: latest (default) or sha-<40 hex git sha> (CI deploys the sha it built; an older sha rolls back)."
+        default        = "latest"
+        allowedPattern = "^(latest|sha-[0-9a-f]{40})$"
+      }
+    }
     mainSteps = [
       {
         action = "aws:runShellScript"
         name   = "bootstrapAutomationService"
         inputs = {
-          runCommand = local.automation_service_bootstrap_commands
+          # SSM's default execution timeout is 3600 s, so a hung bootstrap would
+          # outlive CI, which stops waiting after 90 polls x 10 s (about 15 min),
+          # and could overlap the next deploy. A string, here in `inputs`;
+          # another place or type is ignored and the default stays.
+          timeoutSeconds = "900"
+          runCommand     = local.automation_service_bootstrap_commands
         }
       }
     ]
