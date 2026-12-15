@@ -51,7 +51,7 @@ variable "cors_allowed_origin" {
 # explicitly at apply time. Same value every other service's stack already
 # takes as clerk_jwt_key.
 variable "clerk_jwt_key" {
-  description = "Clerk RS256 public key (PEM/SPKI) auth-service uses to verify session JWTs on its two agent:reset routes."
+  description = "Clerk RS256 public key (PEM/SPKI) auth-service verifies every session JWT with (introspection, auth-design decision 21); it refuses to start without it."
   type        = string
   sensitive   = true
 }

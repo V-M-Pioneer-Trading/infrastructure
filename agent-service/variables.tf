@@ -5,7 +5,7 @@ variable "aws_region" {
 }
 
 variable "state_bucket" {
-  description = "S3 bucket that stores Terraform state, including personal/terraform.tfstate."
+  description = "S3 bucket that stores Terraform state, including personal/terraform.tfstate and auth-service/terraform.tfstate."
   type        = string
 }
 
@@ -15,7 +15,7 @@ variable "ec2_instance_id" {
 }
 
 variable "agent_service_port" {
-  description = "Port exposed by agent-service on shared EC2 host. Fixed at 80 to match the binary's hardcoded listen port."
+  description = "Port exposed by agent-service on shared EC2 host. Keep at 80: the container is not passed PORT, so it listens on agent-service's default (80)."
   type        = number
   default     = 80
 }

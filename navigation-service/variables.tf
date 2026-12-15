@@ -5,7 +5,7 @@ variable "aws_region" {
 }
 
 variable "state_bucket" {
-  description = "S3 bucket that stores Terraform state, including personal/terraform.tfstate."
+  description = "S3 bucket that stores Terraform state, including personal/terraform.tfstate and auth-service/terraform.tfstate."
   type        = string
 }
 

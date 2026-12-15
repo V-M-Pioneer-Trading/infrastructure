@@ -1,5 +1,5 @@
 output "auth_service_port" {
-  description = "Port reserved for auth-service on shared EC2 host — consumed by caddy/main.tf in increment 3 Stage 4."
+  description = "Port reserved for auth-service on shared EC2 host — consumed by caddy/main.tf (auth_port)."
   value       = var.auth_service_port
 }
 
