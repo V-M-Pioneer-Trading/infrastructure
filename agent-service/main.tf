@@ -174,12 +174,6 @@ locals {
   # it; see auth-service/main.tf's locals comment.
   stnet_subnet  = "172.29.0.0/24"
   stnet_gateway = "172.29.0.1"
-  # docker0's address on the shared host, which is what
-  # host.docker.internal:host-gateway resolves to inside a bridge container
-  # (host probe 2026-12-21, meta#58 plan: docker0 = 172.17.0.1, no
-  # daemon.json). Publishing on it lets bridge callers still using
-  # host.docker.internal reach a moved service without a 0.0.0.0 publish.
-  docker0_gateway_ip = "172.17.0.1"
   # automation-service's port: a literal, because automation-service reads
   # this stack's state (see automation-service/main.tf), so reading its
   # state back here would make the two stacks depend on each other.
@@ -338,22 +332,16 @@ locals {
     # for code, native memory, Buffers and the mysql2 pool (the young generation
     # is only about 3 MiB). The Go image ignores NODE_OPTIONS.
     #
-    # meta#58 step S4: on stnet, not --network host. MySQL, st-gateway and
-    # auth-service are reached by container name on stnet.
+    # meta#58: on stnet, not --network host. MySQL, st-gateway, auth-service
+    # and automation-service are reached by container name on stnet.
     # AUTOMATION_SERVICE_URL is set explicitly: its code default
     # (http://localhost:3003, agent-service src/config.ts) would be this
     # container's own loopback on a bridge, and the hand-trade check would
     # then fail on every call.
-    # shortcut: automation-service is still on the host network until step S6
-    # and publishes on docker0 after it, so agent-service reaches it through
-    # host.docker.internal (--add-host ...:host-gateway); switch to
-    # http://automation-service:3003 in step E4.
-    # shortcut: -p 127.0.0.1 publish for fleet-service and automation-service,
-    # still on the host network; remove in step E4.
-    # shortcut: -p docker0 publish for Caddy, which reaches this service at
-    # host.docker.internal until step S7; remove in step E4.
-    # Nothing is published on 0.0.0.0, so the port stays off eth0.
-    "docker run -d --name agent-service --restart unless-stopped --network stnet --add-host host.docker.internal:host-gateway -p 127.0.0.1:${var.agent_service_port}:${var.agent_service_port} -p ${local.docker0_gateway_ip}:${var.agent_service_port}:${var.agent_service_port} --memory 512m --memory-swap 512m -e NODE_OPTIONS=--max-old-space-size=384 -e MYSQL_HOST=agent-service-mysql -e MYSQL_PORT=3306 -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e AUTOMATION_SERVICE_URL=http://host.docker.internal:${local.automation_service_port}/api/automation/v1 -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
+    # No host publish (step E4): every caller (Caddy, fleet-service,
+    # automation-service) is a container on stnet and uses
+    # http://agent-service:${var.agent_service_port}.
+    "docker run -d --name agent-service --restart unless-stopped --network stnet --memory 512m --memory-swap 512m -e NODE_OPTIONS=--max-old-space-size=384 -e MYSQL_HOST=agent-service-mysql -e MYSQL_PORT=3306 -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e AUTOMATION_SERVICE_URL=http://automation-service:${local.automation_service_port}/api/automation/v1 -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 6 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value, and it reads them before waiting for MySQL.
@@ -388,7 +376,7 @@ locals {
     "  docker logs --tail 50 agent-service >&2 2>&1 || true",
     "  exit 1",
     "fi",
-    "echo \"agent-service is healthy on stnet ($STNET_IP), published on 127.0.0.1 and ${local.docker0_gateway_ip}:${var.agent_service_port}.\"",
+    "echo \"agent-service is healthy on stnet ($STNET_IP); no host publish.\"",
   ]
 }
 
