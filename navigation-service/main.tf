@@ -26,6 +26,18 @@ data "terraform_remote_state" "auth_service" {
   }
 }
 
+# meta#58 step S3: st-gateway's port, from the stack that owns st-gateway.
+# Apply st-gateway before navigation-service.
+data "terraform_remote_state" "st_gateway" {
+  backend = "s3"
+
+  config = {
+    bucket = var.state_bucket
+    key    = "st-gateway/terraform.tfstate"
+    region = var.aws_region
+  }
+}
+
 data "aws_instance" "navigation_service_host" {
   instance_id = var.ec2_instance_id
 }
@@ -57,6 +69,18 @@ resource "aws_iam_role_policy" "shared_ec2_navigation_service_ssm_parameters" {
 locals {
   # navigation_service_image with its tag stripped, so the SSM document's imageTag parameter
   # can select another tag of the same repository (deploy or roll back by sha).
+  # meta#58: stnet, the shared bridge every service moves onto. A
+  # hand-coordinated literal repeated in every stack whose bootstrap creates
+  # it; see auth-service/main.tf's locals comment.
+  stnet_subnet  = "172.29.0.0/24"
+  stnet_gateway = "172.29.0.1"
+  # docker0's address on the shared host, which is what
+  # host.docker.internal:host-gateway resolves to inside a bridge container
+  # (host probe 2026-12-21, meta#58 plan: docker0 = 172.17.0.1, no
+  # daemon.json). Publishing on it lets bridge callers still using
+  # host.docker.internal reach a moved service without a 0.0.0.0 publish.
+  docker0_gateway_ip = "172.17.0.1"
+
   navigation_service_image_repo = try(regex("^([^@]*?)(?::[^:/@]+)?(?:@.+)?$", var.navigation_service_image)[0], var.navigation_service_image)
 
   navigation_service_bootstrap_commands = [
@@ -148,15 +172,28 @@ locals {
     "docker pull \"$IMAGE_REF\"",
     "IMAGE_DIGEST_AFTER=$(docker image inspect --format '{{join .RepoDigests \",\"}}' \"$IMAGE_REF\" 2>/dev/null || true)",
     "echo \"navigation-service image digest after pull:  $IMAGE_DIGEST_AFTER\"",
+    # Idempotent: whichever stack's bootstrap runs first creates stnet; the
+    # last clause covers a race with another one creating it at the same time.
+    "docker network inspect stnet >/dev/null 2>&1 || docker network create --subnet ${local.stnet_subnet} --gateway ${local.stnet_gateway} stnet || docker network inspect stnet >/dev/null",
     "docker rm -f navigation-service >/dev/null 2>&1 || true",
-    // --network host (not -p port:8080, unlike the pre-existing config): navigation-service calls
-    // st-gateway via ST_GATEWAY_URL, defaulting to http://localhost:3002 — under bridge networking
-    // that "localhost" is the container's own loopback, not the shared EC2 host where st-gateway
-    // actually listens, so every upstream SpaceTraders call connection-refused (meta bug, found
-    // while investigating prod's /api/v1/systems/*/waypoints 500s).
+    # meta#58 step S3: on the stnet bridge, not --network host. Every
+    # address the container uses is a container name on stnet:
+    # st-gateway (dual-homed since step A1) and auth-service (since step S1).
+    # A localhost URL would be the container's own loopback here, which is why
+    # this service once ran on the host network (its default ST_GATEWAY_URL
+    # was http://localhost:3002, and every upstream call was refused).
+    #
+    # shortcut: -p 127.0.0.1 publish for automation-service, still on the host
+    # network, which calls http://localhost:${var.navigation_service_port};
+    # remove in step E3.
+    # shortcut: -p docker0 publish for Caddy, which reaches this service at
+    # host.docker.internal until step S7 (fleet-service uses the name); remove
+    # in step E3.
+    # Nothing is published on 0.0.0.0, so the port stays off eth0.
+    #
     # Token verification is auth-service's (decision 21, meta#80); this service
     # holds no Clerk verification key.
-    "docker run -d --name navigation-service --restart unless-stopped --network host -v /data:/data -e SQLITE_DB_PATH=/data/nav.db -e SPRING_PROFILES_ACTIVE=prod -e ST_GATEWAY_URL=http://localhost:3002 -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
+    "docker run -d --name navigation-service --restart unless-stopped --network stnet -p 127.0.0.1:${var.navigation_service_port}:${var.navigation_service_port} -p ${local.docker0_gateway_ip}:${var.navigation_service_port}:${var.navigation_service_port} -v /data:/data -e SQLITE_DB_PATH=/data/nav.db -e SPRING_PROFILES_ACTIVE=prod -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 7 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value. With --restart unless-stopped such a
@@ -171,23 +208,31 @@ locals {
     # longer than the Node and Go services' to answer. The window is headroom,
     # not a measurement; a healthy container that answers late is not removed
     # by a Failed command, only reported.
+    #
+    # meta#58: the poll goes to the container's stnet IP from the host, the
+    # path its bridge callers use. The IP is re-read on every attempt, because
+    # it is empty while the container restarts. The template uses `index`
+    # without `with`/`end`: SSM rejects a bare `{{end}}` (see the document
+    # below), and `|| true` keeps a missing network from tripping `set -e`
+    # inside the assignment.
     "NAVIGATION_HEALTHY=no",
     "_attempt=0",
     "while [ \"$_attempt\" -lt 60 ]; do",
     "  _attempt=$((_attempt + 1))",
-    "  if curl -fs -o /dev/null --max-time 2 http://127.0.0.1:${var.navigation_service_port}/health; then",
+    "  STNET_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks \"stnet\").IPAddress}}' navigation-service 2>/dev/null || true)",
+    "  if [ -n \"$STNET_IP\" ] && curl -fs -o /dev/null --max-time 2 \"http://$STNET_IP:${var.navigation_service_port}/health\"; then",
     "    NAVIGATION_HEALTHY=yes",
     "    break",
     "  fi",
     "  sleep 3",
     "done",
     "if [ \"$NAVIGATION_HEALTHY\" != yes ]; then",
-    "  echo 'FATAL: navigation-service did not answer GET /health on 127.0.0.1:${var.navigation_service_port} within ~180s of docker run. Container state, restart count and the last 50 log lines follow.' >&2",
+    "  echo \"FATAL: navigation-service did not answer GET /health on its stnet IP ($${STNET_IP:-none}):${var.navigation_service_port} within ~180s of docker run. Container state, restart count and the last 50 log lines follow.\" >&2",
     "  docker inspect -f 'state={{.State.Status}} running={{.State.Running}} restarting={{.State.Restarting}} restarts={{.RestartCount}} exit={{.State.ExitCode}} err={{.State.Error}}' navigation-service >&2 2>/dev/null || echo 'no such container' >&2",
     "  docker logs --tail 50 navigation-service >&2 2>&1 || true",
     "  exit 1",
     "fi",
-    "echo \"navigation-service is running on port ${var.navigation_service_port}.\"",
+    "echo \"navigation-service is healthy on stnet ($STNET_IP), published on 127.0.0.1 and ${local.docker0_gateway_ip}:${var.navigation_service_port}.\"",
   ]
 }
 
