@@ -67,20 +67,14 @@ resource "aws_iam_role_policy" "shared_ec2_navigation_service_ssm_parameters" {
 }
 
 locals {
-  # navigation_service_image with its tag stripped, so the SSM document's imageTag parameter
-  # can select another tag of the same repository (deploy or roll back by sha).
   # meta#58: stnet, the shared bridge every service moves onto. A
   # hand-coordinated literal repeated in every stack whose bootstrap creates
   # it; see auth-service/main.tf's locals comment.
   stnet_subnet  = "172.29.0.0/24"
   stnet_gateway = "172.29.0.1"
-  # docker0's address on the shared host, which is what
-  # host.docker.internal:host-gateway resolves to inside a bridge container
-  # (host probe 2026-12-21, meta#58 plan: docker0 = 172.17.0.1, no
-  # daemon.json). Publishing on it lets bridge callers still using
-  # host.docker.internal reach a moved service without a 0.0.0.0 publish.
-  docker0_gateway_ip = "172.17.0.1"
 
+  # navigation_service_image with its tag stripped, so the SSM document's imageTag parameter
+  # can select another tag of the same repository (deploy or roll back by sha).
   navigation_service_image_repo = try(regex("^([^@]*?)(?::[^:/@]+)?(?:@.+)?$", var.navigation_service_image)[0], var.navigation_service_image)
 
   navigation_service_bootstrap_commands = [
@@ -183,17 +177,13 @@ locals {
     # this service once ran on the host network (its default ST_GATEWAY_URL
     # was http://localhost:3002, and every upstream call was refused).
     #
-    # shortcut: -p 127.0.0.1 publish for automation-service, still on the host
-    # network, which calls http://localhost:${var.navigation_service_port};
-    # remove in step E3.
-    # shortcut: -p docker0 publish for Caddy, which reaches this service at
-    # host.docker.internal until step S7 (fleet-service uses the name); remove
-    # in step E3.
-    # Nothing is published on 0.0.0.0, so the port stays off eth0.
+    # No host publish (step E3): every caller (Caddy, fleet-service,
+    # automation-service) is a container on stnet and uses
+    # http://navigation-service:${var.navigation_service_port}.
     #
     # Token verification is auth-service's (decision 21, meta#80); this service
     # holds no Clerk verification key.
-    "docker run -d --name navigation-service --restart unless-stopped --network stnet -p 127.0.0.1:${var.navigation_service_port}:${var.navigation_service_port} -p ${local.docker0_gateway_ip}:${var.navigation_service_port}:${var.navigation_service_port} -v /data:/data -e SQLITE_DB_PATH=/data/nav.db -e SPRING_PROFILES_ACTIVE=prod -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
+    "docker run -d --name navigation-service --restart unless-stopped --network stnet -v /data:/data -e SQLITE_DB_PATH=/data/nav.db -e SPRING_PROFILES_ACTIVE=prod -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 7 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value. With --restart unless-stopped such a
@@ -232,7 +222,7 @@ locals {
     "  docker logs --tail 50 navigation-service >&2 2>&1 || true",
     "  exit 1",
     "fi",
-    "echo \"navigation-service is healthy on stnet ($STNET_IP), published on 127.0.0.1 and ${local.docker0_gateway_ip}:${var.navigation_service_port}.\"",
+    "echo \"navigation-service is healthy on stnet ($STNET_IP); no host publish.\"",
   ]
 }
 
@@ -241,9 +231,10 @@ data "aws_ec2_managed_prefix_list" "cloudfront" {
 }
 
 // Only 443 is exposed now: the on-host Caddy edge proxy is the single service
-// CloudFront reaches, terminating TLS and routing to the backend containers over
-// localhost. The old 80-8080 span (one rule for navigation/agent/fleet/automation
-// /st-gateway ports) is gone — those ports are no longer reachable from off-host.
+// CloudFront reaches, terminating TLS and routing to the backend containers by
+// container name on the stnet bridge (meta#58). The old 80-8080 span (one rule
+// for navigation/agent/fleet/automation/st-gateway ports) is gone — those ports
+// are no longer reachable from off-host.
 // Source stays the CloudFront origin-facing prefix list.
 resource "aws_vpc_security_group_ingress_rule" "shared_backend_ports_from_cloudfront" {
   description       = "Allow HTTPS from CloudFront to the Caddy edge proxy only."
