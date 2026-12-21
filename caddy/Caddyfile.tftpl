@@ -1,10 +1,11 @@
 {
 	admin off
 	email ${acme_email}
-	# Don't open the :80 HTTP->HTTPS redirect listener: agent-service already binds
-	# port 80 on this host (they share host networking), so the redirect server
-	# would collide and crash-loop Caddy. CloudFront always connects over HTTPS and
-	# the cert uses the DNS-01 challenge, so port 80 is never needed here.
+	# Don't open the :80 HTTP->HTTPS redirect listener. It was disabled when Caddy
+	# shared host networking with agent-service, which binds port 80; on the stnet
+	# bridge there is no collision any more, but nothing would reach the listener
+	# either: only 443 is published, CloudFront always connects over HTTPS, and the
+	# cert uses the DNS-01 challenge, so port 80 is never needed here.
 	auto_https disable_redirects
 }
 
@@ -41,36 +42,30 @@
 		# handle (not handle_path) preserves the full path, because each service
 		# self-mounts under its own /api/<service>/... prefix.
 		#
-		# Two different backend-addressing schemes below, per increment 3 Stage
-		# 4 / auth-design.md decision 9: navigation/agent/fleet/automation stay
-		# on --network host, so Caddy (now on the authnet bridge) reaches them
-		# via the Docker host-gateway address, not localhost — localhost from
-		# inside a bridge-networked container means the container itself.
-		# auth-service is on authnet too, so it's reached by ordinary bridge DNS
-		# (its container name) instead.
+		# One addressing scheme (meta#58): Caddy and every backend share the
+		# stnet bridge, so each backend is reached by its container name through
+		# Docker's embedded DNS. Ports come from each stack's Terraform state.
 		handle /api/navigation/* {
-			reverse_proxy host.docker.internal:${navigation_port}
+			reverse_proxy navigation-service:${navigation_port}
 		}
 		handle /api/agent/* {
-			reverse_proxy host.docker.internal:${agent_port}
+			reverse_proxy agent-service:${agent_port}
 		}
 		handle /api/fleet/* {
-			reverse_proxy host.docker.internal:${fleet_port}
+			reverse_proxy fleet-service:${fleet_port}
 		}
 		handle /api/automation/* {
-			reverse_proxy host.docker.internal:${automation_port}
+			reverse_proxy automation-service:${automation_port}
 		}
 		# st-gateway is internal-only; only its unauthenticated health probe is
-		# routed. It's on authnet too (decision 9), so bridge DNS, not the
-		# host-gateway address used for the four services above.
+		# routed.
 		handle /api/st-gateway/health {
 			reverse_proxy st-gateway:${gateway_port}
 		}
 
 		# auth-service (decision 9): only these three paths, and specifically
 		# never /auth/v1/token at any method — that's the one route that can
-		# return a token, and it must stay authnet-internal, reachable only by
-		# st-gateway directly. Bridge DNS, same reasoning as st-gateway above.
+		# return a token, and it must never be reachable from the public edge.
 		handle /api/auth/v1/status {
 			reverse_proxy auth-service:${auth_port}
 		}
