@@ -29,6 +29,18 @@ data "terraform_remote_state" "auth_service" {
   }
 }
 
+# meta#58 step S4: st-gateway's port, from the stack that owns st-gateway.
+# Apply st-gateway before agent-service.
+data "terraform_remote_state" "st_gateway" {
+  backend = "s3"
+
+  config = {
+    bucket = var.state_bucket
+    key    = "st-gateway/terraform.tfstate"
+    region = var.aws_region
+  }
+}
+
 # KMS resource-based matching needs the key ARN, not the alias ARN.
 data "aws_kms_alias" "ssm" {
   name = "alias/aws/ssm"
@@ -157,6 +169,22 @@ resource "aws_dlm_lifecycle_policy" "agent_service_mysql_data" {
 }
 
 locals {
+  # meta#58: stnet, the shared bridge every service moves onto. A
+  # hand-coordinated literal repeated in every stack whose bootstrap creates
+  # it; see auth-service/main.tf's locals comment.
+  stnet_subnet  = "172.29.0.0/24"
+  stnet_gateway = "172.29.0.1"
+  # docker0's address on the shared host, which is what
+  # host.docker.internal:host-gateway resolves to inside a bridge container
+  # (host probe 2026-12-21, meta#58 plan: docker0 = 172.17.0.1, no
+  # daemon.json). Publishing on it lets bridge callers still using
+  # host.docker.internal reach a moved service without a 0.0.0.0 publish.
+  docker0_gateway_ip = "172.17.0.1"
+  # automation-service's port: a literal, because automation-service reads
+  # this stack's state (see automation-service/main.tf), so reading its
+  # state back here would make the two stacks depend on each other.
+  automation_service_port = 3003
+
   # agent_service_image with its tag stripped, so the SSM document's imageTag parameter can
   # select another tag of the same repository (rollback by sha).
   agent_service_image_repo = try(regex("^([^@]*?)(?::[^:/@]+)?(?:@.+)?$", var.agent_service_image)[0], var.agent_service_image)
@@ -238,6 +266,10 @@ locals {
     # and shuts InnoDB down cleanly instead of `rm -f` SIGKILLing it. 60 s is
     # above MySQL's own shutdown time on this small database; `|| true`: no
     # container yet, or already stopped.
+    # meta#58: stnet must exist before MySQL is removed, so a failed create
+    # leaves MySQL running. Idempotent; the last clause covers a race with
+    # another stack's bootstrap creating it at the same time.
+    "docker network inspect stnet >/dev/null 2>&1 || docker network create --subnet ${local.stnet_subnet} --gateway ${local.stnet_gateway} stnet || docker network inspect stnet >/dev/null",
     "docker stop -t 60 agent-service-mysql >/dev/null 2>&1 || true",
     "docker rm -f agent-service-mysql >/dev/null 2>&1 || true",
     # Pinned to the current major (9) rather than :latest — an unpinned tag would
@@ -246,7 +278,12 @@ locals {
     # the running major, not below it: MySQL refuses to start on a data dir from a
     # newer major, so a downgrade (e.g. to 8.4) would break the DB on redeploy.
     # The `mysql:9` tag tracks the latest 9.x; in-place minor upgrades are safe.
-    "docker run -d --name agent-service-mysql --restart unless-stopped --network host -v /data/agent-service-mysql:/var/lib/mysql -e MYSQL_ROOT_PASSWORD=\"$MYSQL_ROOT_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" mysql:9",
+    #
+    # meta#58 step S4: on stnet, not --network host, and nothing published:
+    # agent-service is its only client and reaches it as
+    # agent-service-mysql:3306. The volume and image are unchanged. The wait
+    # below runs inside the container (docker exec), so it needs no network.
+    "docker run -d --name agent-service-mysql --restart unless-stopped --network stnet -v /data/agent-service-mysql:/var/lib/mysql -e MYSQL_ROOT_PASSWORD=\"$MYSQL_ROOT_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" mysql:9",
     # The wait fails the run (meta#58 crit 10) instead of falling through to an
     # agent-service that cannot reach its database: ~150 s, then a FATAL line,
     # container state and the last log lines, and a non-zero exit.
@@ -300,7 +337,23 @@ locals {
     # NODE_OPTIONS raises that to 384 MiB explicitly. The remaining ~128 MiB is
     # for code, native memory, Buffers and the mysql2 pool (the young generation
     # is only about 3 MiB). The Go image ignores NODE_OPTIONS.
-    "docker run -d --name agent-service --restart unless-stopped --network host --memory 512m --memory-swap 512m -e NODE_OPTIONS=--max-old-space-size=384 -e MYSQL_HOST=localhost -e MYSQL_PORT=3306 -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e ST_GATEWAY_URL=http://localhost:${var.gateway_port} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
+    #
+    # meta#58 step S4: on stnet, not --network host. MySQL, st-gateway and
+    # auth-service are reached by container name on stnet.
+    # AUTOMATION_SERVICE_URL is set explicitly: its code default
+    # (http://localhost:3003, agent-service src/config.ts) would be this
+    # container's own loopback on a bridge, and the hand-trade check would
+    # then fail on every call.
+    # shortcut: automation-service is still on the host network until step S6
+    # and publishes on docker0 after it, so agent-service reaches it through
+    # host.docker.internal (--add-host ...:host-gateway); switch to
+    # http://automation-service:3003 in step E4.
+    # shortcut: -p 127.0.0.1 publish for fleet-service and automation-service,
+    # still on the host network; remove in step E4.
+    # shortcut: -p docker0 publish for Caddy, which reaches this service at
+    # host.docker.internal until step S7; remove in step E4.
+    # Nothing is published on 0.0.0.0, so the port stays off eth0.
+    "docker run -d --name agent-service --restart unless-stopped --network stnet --add-host host.docker.internal:host-gateway -p 127.0.0.1:${var.agent_service_port}:${var.agent_service_port} -p ${local.docker0_gateway_ip}:${var.agent_service_port}:${var.agent_service_port} --memory 512m --memory-swap 512m -e NODE_OPTIONS=--max-old-space-size=384 -e MYSQL_HOST=agent-service-mysql -e MYSQL_PORT=3306 -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e AUTOMATION_SERVICE_URL=http://host.docker.internal:${local.automation_service_port}/api/automation/v1 -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 6 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value, and it reads them before waiting for MySQL.
@@ -311,23 +364,31 @@ locals {
     # the MySQL wait (up to 30 s), hence ~90 s here. Then a non-zero exit so
     # the SSM command is reported as Failed rather than Success. Same check
     # as fleet-service's and auth-service's bootstraps.
+    #
+    # meta#58: the poll goes to the container's stnet IP from the host, the
+    # path its bridge callers use. The IP is re-read on every attempt, because
+    # it is empty while the container restarts. The template uses `index`
+    # without `with`/`end`: SSM rejects a bare `{{end}}` (see the document
+    # below), and `|| true` keeps a missing network from tripping `set -e`
+    # inside the assignment.
     "AGENT_HEALTHY=no",
     "_attempt=0",
     "while [ \"$_attempt\" -lt 30 ]; do",
     "  _attempt=$((_attempt + 1))",
-    "  if curl -fs -o /dev/null --max-time 2 http://127.0.0.1:${var.agent_service_port}/health; then",
+    "  STNET_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks \"stnet\").IPAddress}}' agent-service 2>/dev/null || true)",
+    "  if [ -n \"$STNET_IP\" ] && curl -fs -o /dev/null --max-time 2 \"http://$STNET_IP:${var.agent_service_port}/health\"; then",
     "    AGENT_HEALTHY=yes",
     "    break",
     "  fi",
     "  sleep 3",
     "done",
     "if [ \"$AGENT_HEALTHY\" != yes ]; then",
-    "  echo 'FATAL: agent-service did not answer GET /health on 127.0.0.1:${var.agent_service_port} within ~90s of docker run. Container state, restart count and the last 50 log lines follow.' >&2",
+    "  echo \"FATAL: agent-service did not answer GET /health on its stnet IP ($${STNET_IP:-none}):${var.agent_service_port} within ~90s of docker run. Container state, restart count and the last 50 log lines follow.\" >&2",
     "  docker inspect -f 'state={{.State.Status}} running={{.State.Running}} restarting={{.State.Restarting}} restarts={{.RestartCount}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}' agent-service >&2 2>/dev/null || echo 'no such container' >&2",
     "  docker logs --tail 50 agent-service >&2 2>&1 || true",
     "  exit 1",
     "fi",
-    "echo \"agent-service is running on port ${var.agent_service_port}.\"",
+    "echo \"agent-service is healthy on stnet ($STNET_IP), published on 127.0.0.1 and ${local.docker0_gateway_ip}:${var.agent_service_port}.\"",
   ]
 }
 
