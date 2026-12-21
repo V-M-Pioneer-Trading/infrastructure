@@ -93,6 +93,7 @@ resource "aws_iam_role_policy" "github_ssm_deploy" {
           "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:document/fleet-service-bootstrap-*",
           "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:document/automation-service-bootstrap-*",
           "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:document/auth-service-bootstrap-*",
+          "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:document/st-gateway-bootstrap-*",
           # Scoped to the single shared EC2 host, not instance/* — a compromised
           # service CI can only target the one instance the bootstrap docs run on.
           "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:instance/${data.terraform_remote_state.personal.outputs.ec2_instance_id}",
