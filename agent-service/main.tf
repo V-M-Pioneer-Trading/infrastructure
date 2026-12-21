@@ -16,10 +16,9 @@ data "aws_instance" "agent_service_host" {
   instance_id = var.ec2_instance_id
 }
 
-# st-gateway's container lives in this stack (see the note above the bootstrap
-# script), but the credential it presents to auth-service is owned by
-# auth-service's stack. Same cross-stack read caddy/main.tf already does for
-# the same reason — increment 3 Stage 5 / auth-design.md decision 5.
+# auth-service owns the introspection endpoint URL and the name of the SSM
+# parameter holding the caller secret agent-service presents (meta#80 step 3).
+# Read, not redeclared; the shared EC2 role's GetParameter grant lives there.
 data "terraform_remote_state" "auth_service" {
   backend = "s3"
 
@@ -158,13 +157,6 @@ resource "aws_dlm_lifecycle_policy" "agent_service_mysql_data" {
 }
 
 locals {
-  # increment 3 Stage 4 / auth-design.md decision 9 — same fixed-IP plan as
-  # auth-service/main.tf and caddy/main.tf; see that comment for the full
-  # explanation of why this is a hand-coordinated literal across three
-  # independent Terraform stacks rather than a shared variable.
-  authnet_subnet     = "172.28.0.0/24"
-  authnet_gateway_ip = "172.28.0.10"
-
   # agent_service_image with its tag stripped, so the SSM document's imageTag parameter can
   # select another tag of the same repository (rollback by sha).
   agent_service_image_repo = try(regex("^([^@]*?)(?::[^:/@]+)?(?:@.+)?$", var.agent_service_image)[0], var.agent_service_image)
@@ -212,10 +204,8 @@ locals {
     # refuses to start without AUTH_INTROSPECTION_SECRET, so an unguarded
     # `$(...)` that read back empty (the AWS CLI prints nothing on
     # AccessDenied, and `None` for a parameter that resolves to nothing) would
-    # replace a healthy container with a crash-looping one. From meta#80 step 9
-    # the same holds for st-gateway, and a crash-looping st-gateway is worse:
-    # it is the single egress to SpaceTraders, so every game call from every
-    # service answers 502 until it is fixed. The retry covers IAM propagation.
+    # replace a healthy container with a crash-looping one. The retry covers
+    # IAM propagation.
     "read_secure_parameter() {",
     "  _param_name=\"$1\"",
     "  _param_value=\"\"",
@@ -230,25 +220,25 @@ locals {
     "    echo \"waiting for SSM parameter $_param_name to read back non-empty (attempt $_attempt/12)\" >&2",
     "    sleep 5",
     "  done",
-    "  echo \"FATAL: SSM parameter $_param_name read back empty after ~60s. Refusing to restart agent-service and st-gateway with an empty secret; the running containers are untouched.\" >&2",
+    "  echo \"FATAL: SSM parameter $_param_name read back empty after ~60s. Refusing to restart agent-service with an empty secret; the running containers are untouched.\" >&2",
     "  return 1",
     "}",
     "MYSQL_ROOT_PASSWORD=$(aws ssm get-parameter --region ${var.aws_region} --name ${aws_ssm_parameter.mysql_root_password.name} --with-decryption --query Parameter.Value --output text)",
     "MYSQL_APP_PASSWORD=$(aws ssm get-parameter --region ${var.aws_region} --name ${aws_ssm_parameter.mysql_app_password.name} --with-decryption --query Parameter.Value --output text)",
-    # st-gateway's half of the auth-service shared secret (decision 5). The
-    # parameter belongs to auth-service's stack; the shared EC2 role is already
-    # granted GetParameter on it there, so no extra IAM is needed here — only
-    # the name, read from that stack's output.
-    "AUTH_SERVICE_SHARED_SECRET=$(aws ssm get-parameter --region ${var.aws_region} --name ${data.terraform_remote_state.auth_service.outputs.auth_service_shared_secret_parameter_name} --with-decryption --query Parameter.Value --output text)",
-    # The caller secret for auth-service's introspection route, given to BOTH
-    # containers this stack runs: agent-service (meta#80 step 6) and
-    # st-gateway (step 9). One value, one read. The parameter and its
-    # GetParameter grant belong to auth-service's stack (step 3); only the
-    # name is read here. Read BEFORE the first `docker rm -f` below (MySQL's,
-    # which precedes st-gateway's and agent-service's), so a failed read
-    # aborts with MySQL, st-gateway and agent-service all still running.
+    # The caller secret for auth-service's introspection route (meta#80 step
+    # 6). The parameter and its GetParameter grant belong to auth-service's
+    # stack (step 3); only the name is read here. Read BEFORE the first
+    # `docker rm -f` below (MySQL's, which precedes agent-service's), so a
+    # failed read aborts with MySQL and agent-service still running.
+    # st-gateway left this document in meta#58 step A2: it has its own stack
+    # (st-gateway/), which also reads the vault secret this one used to.
     "AUTH_INTROSPECTION_SECRET=$(read_secure_parameter ${data.terraform_remote_state.auth_service.outputs.auth_introspection_secret_parameter_name}) || exit 1",
     "[ -n \"$AUTH_INTROSPECTION_SECRET\" ] || { echo 'FATAL: AUTH_INTROSPECTION_SECRET is empty.' >&2; exit 1; }",
+    # Data safety (meta#58 crit 10): a graceful stop first, so MySQL flushes
+    # and shuts InnoDB down cleanly instead of `rm -f` SIGKILLing it. 60 s is
+    # above MySQL's own shutdown time on this small database; `|| true`: no
+    # container yet, or already stopped.
+    "docker stop -t 60 agent-service-mysql >/dev/null 2>&1 || true",
     "docker rm -f agent-service-mysql >/dev/null 2>&1 || true",
     # Pinned to the current major (9) rather than :latest — an unpinned tag would
     # silently pull the next MySQL major on the next host rebuild, risking an
@@ -257,78 +247,23 @@ locals {
     # newer major, so a downgrade (e.g. to 8.4) would break the DB on redeploy.
     # The `mysql:9` tag tracks the latest 9.x; in-place minor upgrades are safe.
     "docker run -d --name agent-service-mysql --restart unless-stopped --network host -v /data/agent-service-mysql:/var/lib/mysql -e MYSQL_ROOT_PASSWORD=\"$MYSQL_ROOT_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" mysql:9",
-    "for _ in $(seq 1 30); do docker exec agent-service-mysql mysqladmin ping -h localhost -u root -p\"$MYSQL_ROOT_PASSWORD\" >/dev/null 2>&1 && break; sleep 5; done",
-    # Idempotent: see auth-service/main.tf's identical line — whichever of
-    # the three authnet stacks' bootstraps runs first actually creates it.
-    "docker network inspect authnet >/dev/null 2>&1 || docker network create --subnet ${local.authnet_subnet} authnet",
-    "docker pull ${var.gateway_image}",
-    # Stop st-gateway before replacing it, so SIGTERM runs its graceful shutdown
-    # (answer Connection: close, stop accepting, finish in-flight calls for up to
-    # 8 s, exit 0; exit 1 if the 8 s bound dropped some) instead of `docker rm -f`
-    # SIGKILLing it mid-request. -t 9 is the SIGKILL backstop and sits above the
-    # gateway's 8 s bound, so a forced close can finish and log first. Costs up to
-    # 8 s of extra downtime per deploy while in-flight game calls drain; a quiet
-    # gateway stops in well under a second. `|| true`: no container yet (first
-    # deploy), or already stopped.
-    "docker stop -t 9 st-gateway >/dev/null 2>&1 || true",
-    # The stopped container's exit code (0 clean drain, 1 bound hit, 137 SIGKILLed)
-    # and last log lines, which `docker rm -f` would otherwise discard.
-    "echo \"st-gateway stopped: exit=$(docker inspect -f '{{.State.ExitCode}}' st-gateway 2>/dev/null)\"",
-    "docker logs --tail 3 st-gateway 2>&1 || true",
-    "docker rm -f st-gateway >/dev/null 2>&1 || true",
-    # authnet, not host — decision 9. Still publishes on 127.0.0.1 so
-    # agent-service, navigation-service, fleet-service and automation-service
-    # (all staying on --network host) keep reaching it at the exact same
-    # http://localhost:${var.gateway_port} they already use — no changes
-    # needed in any of those four services. auth-service and Caddy, both also
-    # on authnet, reach it via bridge DNS (http://st-gateway:${var.gateway_port})
-    # instead.
-    # AUTH_SERVICE_SHARED_SECRET is required at startup by st-gateway's
-    # config.ts — it refuses to boot without it rather than running with
-    # authentication silently off. Token verification is auth-service's (decision
-    # 21, meta#80): st-gateway verifies tokens through auth-service's
-    # introspection route and refuses to start without AUTH_INTROSPECTION_URL and
-    # AUTH_INTROSPECTION_SECRET; it holds no Clerk verification key.
-    # AUTH_INTROSPECTION_URL is the FULL endpoint URL, used verbatim, and is
-    # deliberately NOT the remote-state output auth_introspection_url: that
-    # value (http://localhost:<port>/auth/v1/introspect) is the host loopback
-    # the four --network host services use, and localhost inside this
-    # authnet container is the container itself. st-gateway builds it from
-    # the same auth_service_port output with bridge DNS instead; auth-service
-    # listens on that port inside its container and serves the introspection
-    # route on the same listener as the vault route. auth-service is reached
-    # by bridge DNS: both containers are on authnet, so st-gateway addresses
-    # it by container name — the same idiom st-gateway's own AUTH_SERVICE_URL
-    # already uses, and unaffected by meta#80 step 3, which additionally
-    # publishes auth-service on 127.0.0.1 for the four --network host
-    # services. Bridge members use bridge DNS; host-network services use
-    # loopback. Neither needs the other's address.
-    "docker run -d --name st-gateway --restart unless-stopped --network authnet --ip ${local.authnet_gateway_ip} -p 127.0.0.1:${var.gateway_port}:${var.gateway_port} -e PORT=${var.gateway_port} -e SPACETRADERS_BASE_URL=https://api.spacetraders.io/v2 -e AUTH_SERVICE_URL=http://auth-service:${data.terraform_remote_state.auth_service.outputs.auth_service_port} -e AUTH_SERVICE_SHARED_SECRET=\"$AUTH_SERVICE_SHARED_SECRET\" -e AUTH_INTROSPECTION_URL=http://auth-service:${data.terraform_remote_state.auth_service.outputs.auth_service_port}/auth/v1/introspect -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" ${var.gateway_image}",
-    # Same /health poll as agent-service's below, for the same reason:
-    # `docker run -d` returning 0 only means the container was created, and a
-    # crash-looping container reports State.Running=true for most of its
-    # restart loop. From meta#80 step 9 a missing or bad AUTH_INTROSPECTION_*
-    # value makes st-gateway exit at startup, and with st-gateway down every
-    # game call answers 502. Fail the SSM command here, before agent-service
-    # is replaced (MySQL, which it depends on, was already restarted above),
-    # rather than report Success.
-    "GATEWAY_HEALTHY=no",
-    "_attempt=0",
-    "while [ \"$_attempt\" -lt 30 ]; do",
-    "  _attempt=$((_attempt + 1))",
-    "  if curl -fs -o /dev/null --max-time 2 http://127.0.0.1:${var.gateway_port}/health; then",
-    "    GATEWAY_HEALTHY=yes",
+    # The wait fails the run (meta#58 crit 10) instead of falling through to an
+    # agent-service that cannot reach its database: ~150 s, then a FATAL line,
+    # container state and the last log lines, and a non-zero exit.
+    "MYSQL_READY=no",
+    "for _ in $(seq 1 30); do",
+    "  if docker exec agent-service-mysql mysqladmin ping -h localhost -u root -p\"$MYSQL_ROOT_PASSWORD\" >/dev/null 2>&1; then",
+    "    MYSQL_READY=yes",
     "    break",
     "  fi",
-    "  sleep 3",
+    "  sleep 5",
     "done",
-    "if [ \"$GATEWAY_HEALTHY\" != yes ]; then",
-    "  echo 'FATAL: st-gateway did not answer GET /health on 127.0.0.1:${var.gateway_port} within ~90s of docker run. Every game call is failing with 502. Container state, restart count and the last 50 log lines follow.' >&2",
-    "  docker inspect -f 'state={{.State.Status}} running={{.State.Running}} restarting={{.State.Restarting}} restarts={{.RestartCount}} exit={{.State.ExitCode}} err={{.State.Error}}' st-gateway >&2 2>/dev/null || echo 'no such container' >&2",
-    "  docker logs --tail 50 st-gateway >&2 2>&1 || true",
+    "if [ \"$MYSQL_READY\" != yes ]; then",
+    "  echo 'FATAL: agent-service-mysql did not answer mysqladmin ping within ~150s of docker run. agent-service was not replaced. Container state, restart count and the last 50 log lines follow.' >&2",
+    "  docker inspect -f 'state={{.State.Status}} running={{.State.Running}} restarting={{.State.Restarting}} restarts={{.RestartCount}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}' agent-service-mysql >&2 2>/dev/null || echo 'no such container' >&2",
+    "  docker logs --tail 50 agent-service-mysql >&2 2>&1 || true",
     "  exit 1",
     "fi",
-    "echo \"st-gateway is running on port ${var.gateway_port}.\"",
     # Image digest before and after the pull, as in fleet-service's and
     # auth-service's bootstraps: the tag is `:latest`, so the SSM command
     # output is what says whether this run changed the image.
@@ -403,7 +338,7 @@ resource "aws_ssm_document" "agent_service_bootstrap" {
 
   content = jsonencode({
     schemaVersion = "2.2"
-    description   = "Install Docker and run agent-service, its MySQL container and st-gateway on the shared EC2 host."
+    description   = "Install Docker and run agent-service and its MySQL container on the shared EC2 host."
     # SSM rejects any bare `{{ word }}` that is not a declared parameter (e.g.
     # `{{end}}`, `{{else}}`); docker --format templates in the script must contain
     # a dot or a space. `terraform plan` cannot catch this, only apply fails.
