@@ -25,6 +25,7 @@ jobs:
           - ci-deploy-role
           - fleet-service
           - navigation-service
+          - st-gateway
     defaults:
       run:
         working-directory: ${{ matrix.stack }}
