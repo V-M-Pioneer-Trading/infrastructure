@@ -21,8 +21,10 @@ prefix-list security group cannot:
    passed to Caddy as an environment variable — never baked into the Caddyfile.
 
 Caddy routes each `/api/<service>/*` path prefix to the matching backend container
-on `localhost`. Ports are read from each service's Terraform state so the routes
-stay in sync.
+by its container name on the shared `stnet` bridge. Ports are read from each
+service's Terraform state so the routes stay in sync. The bootstrap runs
+`caddy validate` on a new Caddyfile before it replaces the running container, and
+fails the run unless `/api/st-gateway/health` answers through 443 afterwards.
 
 ## Custom image
 
