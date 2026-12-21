@@ -61,3 +61,17 @@ output "auth_m2m_caller_secret_ai_service_parameter_name" {
   description = "SSM parameter holding ai-service's caller secret, sent as X-M2M-Caller-Secret to POST /auth/v1/m2m-token. Hand it to ai-service's stack only (meta#59, not wired yet)."
   value       = aws_ssm_parameter.auth_m2m_caller_secret_ai_service.name
 }
+
+# meta#58 step S1: the same two endpoints by container name on stnet, for the
+# services as they move off --network host (full URLs, used verbatim, same
+# rule as above). The localhost outputs stay for the callers still on the host
+# network and go in step E1.
+output "auth_stnet_introspection_url" {
+  description = "AUTH_INTROSPECTION_URL for services on the stnet bridge: the FULL /auth/v1/introspect endpoint URL by container name. Clients use it verbatim."
+  value       = "http://auth-service:${var.auth_service_port}/auth/v1/introspect"
+}
+
+output "auth_stnet_m2m_token_url" {
+  description = "AUTH_M2M_TOKEN_URL for headless callers on the stnet bridge: the FULL /auth/v1/m2m-token endpoint URL by container name. Clients use it verbatim."
+  value       = "http://auth-service:${var.auth_service_port}/auth/v1/m2m-token"
+}
