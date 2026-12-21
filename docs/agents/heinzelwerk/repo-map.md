@@ -6,15 +6,16 @@ Verified against 71ccde2 2026-10-29.
 - No root `.tf`; 7 independent stacks, each = main/variables/outputs/versions.tf + `.terraform.lock.hcl`. `.github/workflows/terraform.yml:17-19`
 
 ## Stacks
-- `navigation-service/`: container (`--network host`) with SQLite on EBS `/data`, DLM, KMS-decrypt policy, the single shared SG ingress rule. `navigation-service/main.tf:41,159,203,212,251`
-- `agent-service/`: agent-service + MySQL sidecar (host net) + st-gateway (authnet bridge, `127.0.0.1`-only port), EBS, DLM, 2 random DB passwords in SSM. `agent-service/main.tf:38-58,91,130,259,306,368`
-- `auth-service/`: container on authnet bridge, SQLite on EBS, DLM, 7 SecureString params (shared, introspection, clerk jwt, 2 machine keys, 2 caller secrets). `auth-service/main.tf:26-108,150,189,521`; table `README.md:90-98`
-- `fleet-service/`: container (host net) + KMS-decrypt policy + SSM doc. `fleet-service/main.tf:47,143,173`
+- `navigation-service/`: container (stnet) with SQLite on EBS `/data`, DLM, KMS-decrypt policy, the single shared SG ingress rule. `navigation-service/main.tf:41,159,203,212,251`
+- `agent-service/`: agent-service + MySQL sidecar (both stnet, no publish), EBS, DLM, 2 random DB passwords in SSM. st-gateway moved to `st-gateway/` (meta#58). `agent-service/main.tf:38-58,91,130,259,306,368`
+- `auth-service/`: container dual-homed on authnet and stnet, no publish, SQLite on EBS, DLM, 7 SecureString params (shared, introspection, clerk jwt, 2 machine keys, 2 caller secrets). `auth-service/main.tf:26-108,150,189,521`; table `README.md:90-98`
+- `fleet-service/`: container (stnet) + KMS-decrypt policy + SSM doc. `fleet-service/main.tf:47,143,173`
 - `automation-service/`: container + Postgres sidecar, EBS, DLM, postgres password. `automation-service/main.tf:77-82,121,164,373,378`
-- `caddy/`: edge proxy on authnet, `-p 443:443`, DNS-01 via Route53, image built on host with xcaddy. `caddy/main.tf:108-113,167`; `caddy/README.md:7-25`
+- `st-gateway/`: st-gateway (single SpaceTraders egress) dual-homed on authnet and stnet, no publish, own `st-gateway-bootstrap-<instance>` document sent by st-gateway CI. `st-gateway/main.tf`
+- `caddy/`: edge proxy on stnet, routes by container name, `-p 443:443` (the only host publish), DNS-01 via Route53, image built on host with xcaddy. `caddy/main.tf:108-113,167`; `caddy/README.md:7-25`
 - `ci-deploy-role/`: IAM role `github-actions-ssm-deploy` for service CI. `ci-deploy-role/main.tf:71-74`
 - Every service stack = SSM Command document + association that runs the bootstrap on the host. `README.md:52-56`; e.g. `caddy/main.tf:171-198`
-- authnet 172.28.0.0/24 created by whichever of auth/agent/caddy bootstraps first (inspect-or-create: safe to re-run, not race-safe; two concurrent first-time bootstraps can both try to create it and one fails under `set -euo pipefail`). `auth-service/main.tf:238,257,297`; `caddy/main.tf:149`; `agent-service/main.tf:263`
+- stnet 172.29.0.0/24 (gateway 172.29.0.1) holds every container; each bootstrap creates it inspect-or-create with a re-inspect fallback, so a concurrent first create does not fail the run. authnet 172.28.0.0/24 holds only auth-service and st-gateway (inspect-or-create in both stacks). No fixed IPs; the authnet iptables guards were removed in meta#58 step E1. `README.md` "Deployment model"
 
 ## Public reach (routed through CloudFront + Caddy)
 - Routes are app-authenticated except health/status; agent-token and register are gated by `agent:reset` in auth-service. `../auth-service/src/controllers/operator.controller.ts:63,86`
@@ -36,9 +37,9 @@ Verified against 71ccde2 2026-10-29.
 - Service SSM param names flow to consumers via auth-service outputs. `auth-service/outputs.tf:11,24,55,60`
 
 ## Called by (service CI)
-- Service CI assumes `github-actions-ssm-deploy` via OIDC; `ssm:SendCommand` on `document/{navigation,agent,fleet,automation,auth}-service-bootstrap-*` + the one instance ARN. `ci-deploy-role/main.tf:88-99`
+- Service CI assumes `github-actions-ssm-deploy` via OIDC; `ssm:SendCommand` on `document/{navigation,agent,fleet,automation,auth}-service-bootstrap-*`, `document/st-gateway-bootstrap-*` (meta#58) + the one instance ARN. `ci-deploy-role/main.tf:88-99`
 - Trust: `sub` ref `main` only, for navigation, agent, fleet, automation, st-gateway, auth (plain + ID forms). `ci-deploy-role/main.tf:50-66`
-- st-gateway CI runs agent-service's document. `README.md:394-396`
+- st-gateway CI runs st-gateway's own document (`st-gateway-bootstrap-*`, meta#58).
 
 ## Persistence
 - State: S3 `radomskyi-tfstate`, versioned + encrypted, key `<stack>/terraform.tfstate`, `use_lockfile`. `auth-service/versions.tf:4-9`; `README.md:67-68`
