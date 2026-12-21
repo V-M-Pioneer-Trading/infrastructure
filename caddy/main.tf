@@ -187,32 +187,46 @@ locals {
     # Caddy loads the stored cert instead of re-issuing (and risking Let's
     # Encrypt rate limits). They do not survive host replacement — a
     # deliberate, rare event — after which Caddy re-issues automatically.
-    "docker run -d --name caddy --restart unless-stopped --network stnet -p 443:443 -v /opt/caddy/Caddyfile:/etc/caddy/Caddyfile:ro -v caddy_data:/data -v caddy_config:/config -e AWS_REGION=${var.aws_region} -e CADDY_DOMAIN=${var.backend_domain} -e ORIGIN_VERIFY_SECRET=\"$ORIGIN_VERIFY_SECRET\" caddy-route53:latest",
+    "docker run -d --name caddy --restart unless-stopped --network stnet -p 443:443 -v /opt/caddy/Caddyfile:/etc/caddy/Caddyfile:ro -v caddy_data:/data -v caddy_config:/config -e AWS_REGION=${var.aws_region} -e CADDY_DOMAIN=${var.backend_domain} -e ORIGIN_VERIFY_SECRET caddy-route53:latest",
     # Health gate (meta#58): `docker run -d` returning 0 only means the
-    # container exists. Poll the public route end to end for ~90 s: TLS on
-    # 443, the X-Origin-Verify guard, and Caddy -> st-gateway by name on
-    # stnet. --resolve pins the domain to loopback so the probe never leaves
-    # the host; -k because the check is about routing, not the certificate.
-    # The secret goes in a header and is never echoed. On a fresh host with
-    # no stored certificate the DNS-01 issue can outlast this window; the
-    # FATAL output then says so in Caddy's logs.
+    # container exists. Poll the public route end to end, 30 attempts of up
+    # to 2 s plus a 3 s pause (~150 s worst case): TLS on 443, the
+    # X-Origin-Verify guard, and Caddy -> st-gateway by name on stnet.
+    # --resolve pins the domain to loopback so the probe never leaves the
+    # host; -k because the check is about routing, not the certificate. The
+    # secret reaches curl on stdin (-H @-), never on its command line, and is
+    # never echoed. On a fresh host with no stored certificate the DNS-01
+    # issue can outlast this window; the FATAL output then says so in Caddy's
+    # logs.
     "CADDY_HEALTHY=no",
     "_attempt=0",
     "while [ \"$_attempt\" -lt 30 ]; do",
     "  _attempt=$((_attempt + 1))",
-    "  if curl -fsk -o /dev/null --max-time 2 --resolve ${var.backend_domain}:443:127.0.0.1 -H \"X-Origin-Verify: $ORIGIN_VERIFY_SECRET\" https://${var.backend_domain}/api/st-gateway/health; then",
+    "  if printf 'X-Origin-Verify: %s\\n' \"$ORIGIN_VERIFY_SECRET\" | curl -fsk -o /dev/null --max-time 2 --resolve ${var.backend_domain}:443:127.0.0.1 -H @- https://${var.backend_domain}/api/st-gateway/health; then",
     "    CADDY_HEALTHY=yes",
     "    break",
     "  fi",
     "  sleep 3",
     "done",
     "if [ \"$CADDY_HEALTHY\" != yes ]; then",
-    "  echo 'FATAL: caddy did not answer GET https://${var.backend_domain}/api/st-gateway/health on 127.0.0.1:443 within ~90s of docker run. Container state, restart count and the last 50 log lines follow.' >&2",
+    "  echo 'FATAL: caddy did not answer GET https://${var.backend_domain}/api/st-gateway/health on 127.0.0.1:443 within ~150s of docker run. Container state, restart count and the last 50 log lines (origin secret redacted) follow.' >&2",
     "  docker inspect -f 'state={{.State.Status}} running={{.State.Running}} restarting={{.State.Restarting}} restarts={{.RestartCount}} exit={{.State.ExitCode}} err={{.State.Error}}' caddy >&2 2>/dev/null || echo 'no such container' >&2",
-    "  docker logs --tail 50 caddy >&2 2>&1 || true",
+    # Caddy's error log carries request headers, and its default redaction
+    # skips custom ones, so a failed probe can log the X-Origin-Verify value.
+    # Every occurrence of the secret is replaced before the lines reach the
+    # SSM output: awk reads it from the environment (exported above) and
+    # matches it as a literal string, not a pattern.
+    "  docker logs --tail 50 caddy 2>&1 | awk 'BEGIN { s = ENVIRON[\"ORIGIN_VERIFY_SECRET\"] } { if (s != \"\") { while ((i = index($0, s)) > 0) { $0 = substr($0, 1, i - 1) \"REDACTED\" substr($0, i + length(s)) } } print }' >&2 || true",
     "  exit 1",
     "fi",
-    "echo 'caddy is healthy: /api/st-gateway/health answers through 127.0.0.1:443.'",
+    # The guard must not fail open: the same request without the header has
+    # to be refused with 403.
+    "UNVERIFIED_STATUS=$(curl -sk -o /dev/null -w '%%{http_code}' --max-time 5 --resolve ${var.backend_domain}:443:127.0.0.1 https://${var.backend_domain}/api/st-gateway/health || true)",
+    "if [ \"$UNVERIFIED_STATUS\" != 403 ]; then",
+    "  echo \"FATAL: caddy answered GET /api/st-gateway/health without X-Origin-Verify with HTTP $UNVERIFIED_STATUS, not 403: the origin guard is not enforced.\" >&2",
+    "  exit 1",
+    "fi",
+    "echo 'caddy is healthy: /api/st-gateway/health answers through 127.0.0.1:443, and without X-Origin-Verify gets 403.'",
   ]
 }
 
