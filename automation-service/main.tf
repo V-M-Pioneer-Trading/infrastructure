@@ -192,6 +192,18 @@ resource "aws_dlm_lifecycle_policy" "automation_service_postgres_data" {
 }
 
 locals {
+  # meta#58: stnet, the shared bridge every service moves onto. A
+  # hand-coordinated literal repeated in every stack whose bootstrap creates
+  # it; see auth-service/main.tf's locals comment.
+  stnet_subnet  = "172.29.0.0/24"
+  stnet_gateway = "172.29.0.1"
+  # docker0's address on the shared host, which is what
+  # host.docker.internal:host-gateway resolves to inside a bridge container
+  # (host probe 2026-12-21, meta#58 plan: docker0 = 172.17.0.1, no
+  # daemon.json). Publishing on it lets bridge callers still using
+  # host.docker.internal reach a moved service without a 0.0.0.0 publish.
+  docker0_gateway_ip = "172.17.0.1"
+
   # automation_service_image with its tag stripped, so the SSM document's imageTag parameter
   # can select another tag of the same repository (deploy or roll back by sha).
   automation_service_image_repo = try(regex("^([^@]*?)(?::[^:/@]+)?(?:@.+)?$", var.automation_service_image)[0], var.automation_service_image)
@@ -364,18 +376,53 @@ locals {
     # those writes, and with Postgres force-removed under it the shutdown
     # fails. `docker rm -f` alone is SIGKILL and skips all of it. On a first
     # boot there is no container, hence `|| true`.
+    #
+    # meta#58: stnet must exist before anything is stopped, so a failed create
+    # leaves both containers running. Idempotent; the last clause covers a
+    # race with another stack's bootstrap creating it at the same time.
+    "docker network inspect stnet >/dev/null 2>&1 || docker network create --subnet ${local.stnet_subnet} --gateway ${local.stnet_gateway} stnet || docker network inspect stnet >/dev/null",
     "docker stop -t 9 automation-service >/dev/null 2>&1 || true",
     # Postgres is stopped first (the image's STOPSIGNAL is SIGINT: a fast
     # shutdown with a checkpoint), so the new container starts clean instead
     # of running WAL crash recovery after a SIGKILL.
     "docker stop -t 30 automation-service-postgres >/dev/null 2>&1 || true",
     "docker rm -f automation-service-postgres >/dev/null 2>&1 || true",
-    "docker run -d --name automation-service-postgres --restart unless-stopped --network host -v /data/automation-service-postgres/pgdata:/var/lib/postgresql/data -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=\"$POSTGRES_PASSWORD\" -e POSTGRES_DB=automation postgres:16-alpine",
-    "for _ in $(seq 1 30); do docker exec automation-service-postgres pg_isready -U postgres >/dev/null 2>&1 && break; sleep 5; done",
+    # meta#58 step S6: on stnet, not --network host, and nothing published
+    # (it listened on 0.0.0.0:5432 before): automation-service is its only
+    # client and reaches it as automation-service-postgres:5432. The volume
+    # and image are unchanged. The wait below runs inside the container
+    # (docker exec), so it needs no network.
+    "docker run -d --name automation-service-postgres --restart unless-stopped --network stnet -v /data/automation-service-postgres/pgdata:/var/lib/postgresql/data -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=\"$POSTGRES_PASSWORD\" -e POSTGRES_DB=automation postgres:16-alpine",
+    # The wait fails the run (meta#58 crit 10) instead of falling through to an
+    # automation-service that cannot reach its database: ~150 s, then a FATAL
+    # line, container state and the last log lines, and a non-zero exit.
+    "POSTGRES_READY=no",
+    "for _ in $(seq 1 30); do",
+    "  if docker exec automation-service-postgres pg_isready -U postgres >/dev/null 2>&1; then",
+    "    POSTGRES_READY=yes",
+    "    break",
+    "  fi",
+    "  sleep 5",
+    "done",
+    "if [ \"$POSTGRES_READY\" != yes ]; then",
+    "  echo 'FATAL: automation-service-postgres did not answer pg_isready within ~150s of docker run. automation-service is stopped and was not replaced. Container state, restart count and the last 50 log lines follow.' >&2",
+    "  docker inspect -f 'state={{.State.Status}} running={{.State.Running}} restarting={{.State.Restarting}} restarts={{.RestartCount}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}' automation-service-postgres >&2 2>/dev/null || echo 'no such container' >&2",
+    "  docker logs --tail 50 automation-service-postgres >&2 2>&1 || true",
+    "  exit 1",
+    "fi",
     "docker rm -f automation-service >/dev/null 2>&1 || true",
     # Token verification is auth-service's (decision 21, meta#80); this service
     # holds no Clerk verification key.
-    "docker run -d --name automation-service --restart unless-stopped --network host -e PORT=${var.automation_service_port} -e DATABASE_URL=\"postgres://postgres:$POSTGRES_PASSWORD@localhost:5432/automation\" -e NAVIGATION_SERVICE_URL=http://localhost:${data.terraform_remote_state.navigation_service.outputs.navigation_service_port}/api/navigation/v1 -e AGENT_SERVICE_URL=http://localhost:${data.terraform_remote_state.agent_service.outputs.agent_service_port}/api/agent/v1 -e FLEET_SERVICE_URL=http://localhost:${data.terraform_remote_state.fleet_service.outputs.fleet_service_port}/api/fleet/v1 -e MINING_SHIP_SYMBOL=${var.mining_ship_symbol} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" -e AUTH_M2M_TOKEN_URL=${data.terraform_remote_state.auth_service.outputs.auth_m2m_token_url} -e AUTH_M2M_CALLER_SECRET=\"$AUTH_M2M_CALLER_SECRET\" $ANOMALY_WEBHOOK_DOCKER_ENV \"$IMAGE_REF\"",
+    #
+    # meta#58 step S6: on stnet, not --network host. Postgres, agent-service,
+    # fleet-service, navigation-service and auth-service are reached by
+    # container name on stnet; ports come from the owning stacks' state.
+    # shortcut: -p docker0 publish for Caddy (host.docker.internal until step
+    # S7) and for agent-service and fleet-service, which reach this service at
+    # host.docker.internal until steps E4 and E5; remove in step E6.
+    # No 127.0.0.1 publish: no host-network caller is left once steps S4 and
+    # S5 are applied. Nothing is published on 0.0.0.0.
+    "docker run -d --name automation-service --restart unless-stopped --network stnet -p ${local.docker0_gateway_ip}:${var.automation_service_port}:${var.automation_service_port} -e PORT=${var.automation_service_port} -e DATABASE_URL=\"postgres://postgres:$POSTGRES_PASSWORD@automation-service-postgres:5432/automation\" -e NAVIGATION_SERVICE_URL=http://navigation-service:${data.terraform_remote_state.navigation_service.outputs.navigation_service_port}/api/navigation/v1 -e AGENT_SERVICE_URL=http://agent-service:${data.terraform_remote_state.agent_service.outputs.agent_service_port}/api/agent/v1 -e FLEET_SERVICE_URL=http://fleet-service:${data.terraform_remote_state.fleet_service.outputs.fleet_service_port}/api/fleet/v1 -e MINING_SHIP_SYMBOL=${var.mining_ship_symbol} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" -e AUTH_M2M_TOKEN_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_m2m_token_url} -e AUTH_M2M_CALLER_SECRET=\"$AUTH_M2M_CALLER_SECRET\" $ANOMALY_WEBHOOK_DOCKER_ENV \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 8 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value. With --restart unless-stopped such a
@@ -384,23 +431,31 @@ locals {
     # crash-looping container. Poll /api/automation/health for up to ~90 s
     # instead, then a non-zero exit so the SSM command is reported as Failed
     # rather than Success. Same check as fleet-service's bootstrap.
+    #
+    # meta#58: the poll goes to the container's stnet IP from the host, the
+    # path its bridge callers use. The IP is re-read on every attempt, because
+    # it is empty while the container restarts. The template uses `index`
+    # without `with`/`end`: SSM rejects a bare `{{end}}` (see the document
+    # below), and `|| true` keeps a missing network from tripping `set -e`
+    # inside the assignment.
     "AUTOMATION_HEALTHY=no",
     "_attempt=0",
     "while [ \"$_attempt\" -lt 30 ]; do",
     "  _attempt=$((_attempt + 1))",
-    "  if curl -fs -o /dev/null --max-time 2 http://127.0.0.1:${var.automation_service_port}/api/automation/health; then",
+    "  STNET_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks \"stnet\").IPAddress}}' automation-service 2>/dev/null || true)",
+    "  if [ -n \"$STNET_IP\" ] && curl -fs -o /dev/null --max-time 2 \"http://$STNET_IP:${var.automation_service_port}/api/automation/health\"; then",
     "    AUTOMATION_HEALTHY=yes",
     "    break",
     "  fi",
     "  sleep 3",
     "done",
     "if [ \"$AUTOMATION_HEALTHY\" != yes ]; then",
-    "  echo 'FATAL: automation-service did not answer GET /api/automation/health on 127.0.0.1:${var.automation_service_port} within ~90s of docker run. Container state, restart count and the last 50 log lines follow.' >&2",
+    "  echo \"FATAL: automation-service did not answer GET /api/automation/health on its stnet IP ($${STNET_IP:-none}):${var.automation_service_port} within ~90s of docker run. Container state, restart count and the last 50 log lines follow.\" >&2",
     "  docker inspect -f 'state={{.State.Status}} running={{.State.Running}} restarting={{.State.Restarting}} restarts={{.RestartCount}} exit={{.State.ExitCode}} err={{.State.Error}}' automation-service >&2 2>/dev/null || echo 'no such container' >&2",
     "  docker logs --tail 50 automation-service >&2 2>&1 || true",
     "  exit 1",
     "fi",
-    "echo \"automation-service is running on port ${var.automation_service_port}.\"",
+    "echo \"automation-service is healthy on stnet ($STNET_IP), published on ${local.docker0_gateway_ip}:${var.automation_service_port}.\"",
   ]
 }
 
