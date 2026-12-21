@@ -238,6 +238,13 @@ locals {
   authnet_subnet          = "172.28.0.0/24"
   authnet_st_gateway_ip   = "172.28.0.10"
   authnet_auth_service_ip = "172.28.0.11"
+  # meta#58: stnet, the shared user-defined bridge every service moves onto
+  # (172.29.0.0/24, gateway 172.29.0.1, no fixed IPs). Same arrangement as
+  # authnet above: a hand-coordinated literal repeated in every stack whose
+  # bootstrap creates it; whichever runs first creates it, the rest see it.
+  # Callers reach a stnet member by container name (http://auth-service:<port>).
+  stnet_subnet  = "172.29.0.0/24"
+  stnet_gateway = "172.29.0.1"
   # 3002: st-gateway's fixed port everywhere in this codebase (not a
   # variable in this stack — agent-service/variables.tf owns it, and every
   # other stack that references it already hardcodes the literal too, e.g.
@@ -295,6 +302,9 @@ locals {
     # first actually creates it; the other two see it already exists. All
     # three carry this exact line — see the locals block above.
     "docker network inspect authnet >/dev/null 2>&1 || docker network create --subnet ${local.authnet_subnet} authnet",
+    # meta#58: stnet, idempotent like authnet (see locals). The last clause
+    # covers a race with another stack's bootstrap creating it first.
+    "docker network inspect stnet >/dev/null 2>&1 || docker network create --subnet ${local.stnet_subnet} --gateway ${local.stnet_gateway} stnet || docker network inspect stnet >/dev/null",
     # decision 9: a bridge alone doesn't isolate authnet from --network host
     # containers, so auth-service's IP is guarded explicitly in two chains.
     # Everything below was verified live against the real host (2026-08-23).
@@ -518,35 +528,67 @@ locals {
     # Measured on the TS image: idle ~28 MiB, introspect bursts under 90 MiB;
     # only many concurrent 1 MiB operator bodies (agent:reset session) reach it.
     # The Go image ignores NODE_OPTIONS.
-    "docker run -d --name auth-service --restart unless-stopped --network authnet --memory 256m --memory-swap 256m -e NODE_OPTIONS=--max-old-space-size=192 --ip ${local.authnet_auth_service_ip} -p 127.0.0.1:${var.auth_service_port}:${var.auth_service_port} -v ${local.data_mount}:/data -e SQLITE_DB_PATH=/data/auth.db -e PORT=${var.auth_service_port} -e ST_GATEWAY_URL=http://st-gateway:${local.st_gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e CLERK_JWT_KEY=\"$CLERK_JWT_KEY\" -e CLERK_ISSUER=${var.clerk_issuer} -e AUTH_SERVICE_SHARED_SECRET=\"$AUTH_SERVICE_SHARED_SECRET\" -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" -e M2M_MACHINE_KEY_AUTOMATION_SERVICE=\"$M2M_MACHINE_KEY_AUTOMATION_SERVICE\" -e M2M_MACHINE_KEY_AI_SERVICE=\"$M2M_MACHINE_KEY_AI_SERVICE\" -e M2M_CALLER_SECRET_AUTOMATION_SERVICE=\"$M2M_CALLER_SECRET_AUTOMATION_SERVICE\" -e M2M_CALLER_SECRET_AI_SERVICE=\"$M2M_CALLER_SECRET_AI_SERVICE\" \"$IMAGE_REF\"",
-    # `docker run -d` returning 0 only means the container was created. A bind
+    #
+    # meta#58 step S1: auth-service is dual-homed, authnet (fixed IP, the
+    # loopback publish and the iptables guards above all keep working) plus
+    # stnet, where moved services reach it as http://auth-service:<port>.
+    # `docker create` -> `docker network connect` -> `docker start`, never
+    # `run` then `connect`: connecting a container that is already booting
+    # or restarting can fail after the app has started on authnet only.
+    #
+    # Accepted cost (meta#58 spec scope call 1): on stnet, authnet no longer
+    # isolates auth-service from the other services, and GET /auth/v1/token is
+    # guarded by AUTH_SERVICE_SHARED_SECRET alone, as it already is from the
+    # host-network services through the OUTPUT RETURN rule above. That goal
+    # ends when the vault moves into st-gateway. The iptables guards stay until
+    # step E1 removes them.
+    "docker create --name auth-service --restart unless-stopped --network authnet --memory 256m --memory-swap 256m -e NODE_OPTIONS=--max-old-space-size=192 --ip ${local.authnet_auth_service_ip} -p 127.0.0.1:${var.auth_service_port}:${var.auth_service_port} -v ${local.data_mount}:/data -e SQLITE_DB_PATH=/data/auth.db -e PORT=${var.auth_service_port} -e ST_GATEWAY_URL=http://st-gateway:${local.st_gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e CLERK_JWT_KEY=\"$CLERK_JWT_KEY\" -e CLERK_ISSUER=${var.clerk_issuer} -e AUTH_SERVICE_SHARED_SECRET=\"$AUTH_SERVICE_SHARED_SECRET\" -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" -e M2M_MACHINE_KEY_AUTOMATION_SERVICE=\"$M2M_MACHINE_KEY_AUTOMATION_SERVICE\" -e M2M_MACHINE_KEY_AI_SERVICE=\"$M2M_MACHINE_KEY_AI_SERVICE\" -e M2M_CALLER_SECRET_AUTOMATION_SERVICE=\"$M2M_CALLER_SECRET_AUTOMATION_SERVICE\" -e M2M_CALLER_SECRET_AI_SERVICE=\"$M2M_CALLER_SECRET_AI_SERVICE\" \"$IMAGE_REF\"",
+    # If the stnet connect fails, start auth-service on authnet anyway, so the
+    # vault and the loopback publish stay up for today's callers, and fail the
+    # run so the missing stnet leg is reported.
+    "if ! docker network connect stnet auth-service; then",
+    "  docker start auth-service >/dev/null || true",
+    "  echo 'FATAL: docker network connect stnet auth-service failed. auth-service was started on authnet only (loopback publish intact); services on stnet cannot reach it. Re-run the association.' >&2",
+    "  exit 1",
+    "fi",
+    "docker start auth-service",
+    # `docker start` returning 0 only means the container started. A bind
     # failure on 127.0.0.1:${var.auth_service_port}, or a config the service
     # refuses to start with, leaves the vault DOWN. With --restart
     # unless-stopped such a container is restarted over and over, and Docker
     # reports State.Running=true for most of that loop, so a running check
-    # passes a crash-looping container. Poll /health through the loopback
-    # publish for up to ~90 s instead (which also proves the publish), then
-    # a non-zero exit so the SSM command is reported as Failed rather than
-    # Success. (`set -euo pipefail` is the first runCommand line, but this
-    # check is explicit so the failure has a readable message and does not
-    # depend on it.)
+    # passes a crash-looping container. Poll /health for up to ~90 s instead,
+    # then a non-zero exit so the SSM command is reported as Failed rather
+    # than Success. (`set -euo pipefail` is the first runCommand line, but
+    # this check is explicit so the failure has a readable message and does
+    # not depend on it.)
+    #
+    # meta#58: the poll goes to auth-service's stnet IP from the host, which
+    # proves the stnet leg the moved services use (a failed publish bind
+    # already makes `docker start` fail). The IP is re-read on every attempt,
+    # because it is empty while the container restarts. The template uses
+    # `index` without `with`/`end`: SSM rejects a bare `{{end}}` (see the
+    # document below), and `|| true` keeps a missing network from tripping
+    # `set -e` inside the assignment. The OUTPUT guard above matches only the
+    # authnet IP, so it does not see this poll.
     "AUTH_HEALTHY=no",
     "_attempt=0",
     "while [ \"$_attempt\" -lt 30 ]; do",
     "  _attempt=$((_attempt + 1))",
-    "  if curl -fs -o /dev/null --max-time 2 http://127.0.0.1:${var.auth_service_port}/health; then",
+    "  STNET_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks \"stnet\").IPAddress}}' auth-service 2>/dev/null || true)",
+    "  if [ -n \"$STNET_IP\" ] && curl -fs -o /dev/null --max-time 2 \"http://$STNET_IP:${var.auth_service_port}/health\"; then",
     "    AUTH_HEALTHY=yes",
     "    break",
     "  fi",
     "  sleep 3",
     "done",
     "if [ \"$AUTH_HEALTHY\" != yes ]; then",
-    "  echo 'FATAL: auth-service did not answer GET /health on 127.0.0.1:${var.auth_service_port} within ~90s of docker run. The credential vault and the introspection route are DOWN on this host. Container state, restart count and the last 50 log lines follow.' >&2",
+    "  echo \"FATAL: auth-service did not answer GET /health on its stnet IP ($${STNET_IP:-none}):${var.auth_service_port} within ~90s of docker start. The credential vault and the introspection route are DOWN on this host. Container state, restart count and the last 50 log lines follow.\" >&2",
     "  docker inspect -f 'state={{.State.Status}} running={{.State.Running}} restarting={{.State.Restarting}} restarts={{.RestartCount}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}' auth-service >&2 2>/dev/null || echo 'no such container' >&2",
     "  docker logs --tail 50 auth-service >&2 2>&1 || true",
     "  exit 1",
     "fi",
-    "echo \"auth-service is running and bound to 127.0.0.1:${var.auth_service_port}.\"",
+    "echo \"auth-service is healthy on stnet ($STNET_IP) and authnet, published on 127.0.0.1:${var.auth_service_port}.\"",
   ]
 }
 
