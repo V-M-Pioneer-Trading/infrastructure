@@ -18,9 +18,9 @@ output "agent_service_mysql_data_volume_id" {
   value       = aws_ebs_volume.agent_service_mysql_data.id
 }
 
-# st-gateway has no Terraform stack of its own — it's bootstrapped alongside
-# agent-service on the shared host (see this project's gateway_image/gateway_port
-# variables), so its outputs live here too.
+# st-gateway has its own stack since meta#58 (st-gateway/, output gateway_port).
+# These three stay only for their remaining reader.
+# shortcut: kept for caddy until S7, remove in step E4.
 
 output "gateway_port" {
   description = "Port st-gateway listens on (shared EC2 host)."
