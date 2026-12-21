@@ -6,7 +6,8 @@
     "caddy",
     "ci-deploy-role",
     "fleet-service",
-    "navigation-service"
+    "navigation-service",
+    "st-gateway"
   ],
   "max_changes": 20,
   "allowed_delete_types": ["*"],
