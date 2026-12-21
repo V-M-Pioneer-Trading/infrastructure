@@ -94,12 +94,6 @@ locals {
   # it; see auth-service/main.tf's locals comment.
   stnet_subnet  = "172.29.0.0/24"
   stnet_gateway = "172.29.0.1"
-  # docker0's address on the shared host, which is what
-  # host.docker.internal:host-gateway resolves to inside a bridge container
-  # (host probe 2026-12-21, meta#58 plan: docker0 = 172.17.0.1, no
-  # daemon.json). Publishing on it lets bridge callers still using
-  # host.docker.internal reach a moved service without a 0.0.0.0 publish.
-  docker0_gateway_ip = "172.17.0.1"
   # automation-service's port: a literal, because automation-service reads
   # this stack's state (see automation-service/main.tf), so reading its
   # state back here would make the two stacks depend on each other.
@@ -183,22 +177,15 @@ locals {
     # Token verification is auth-service's (decision 21, meta#80); this service
     # holds no Clerk verification key.
     #
-    # meta#58 step S5: on stnet, not --network host. agent-service,
-    # navigation-service, st-gateway and auth-service are reached by container
-    # name on stnet. NAVIGATION_SERVICE_URL and AUTOMATION_SERVICE_URL are set
-    # explicitly: their code defaults (http://localhost:8080 and
-    # http://localhost:3003, fleet-service src/config.ts) would be this
-    # container's own loopback on a bridge.
-    # shortcut: automation-service is still on the host network until step S6
-    # and publishes on docker0 after it, so fleet-service reaches it through
-    # host.docker.internal (--add-host ...:host-gateway); switch to
-    # http://automation-service:3003 in step E5.
-    # shortcut: -p 127.0.0.1 publish for automation-service, still on the host
-    # network; remove in step E5.
-    # shortcut: -p docker0 publish for Caddy, which reaches this service at
-    # host.docker.internal until step S7; remove in step E5.
-    # Nothing is published on 0.0.0.0, so the port stays off eth0.
-    "docker run -d --name fleet-service --restart unless-stopped --network stnet --add-host host.docker.internal:host-gateway -p 127.0.0.1:${var.fleet_service_port}:${var.fleet_service_port} -p ${local.docker0_gateway_ip}:${var.fleet_service_port}:${var.fleet_service_port} -e PORT=${var.fleet_service_port} -e AGENT_SERVICE_URL=http://agent-service:${data.terraform_remote_state.agent_service.outputs.agent_service_port}/api/agent/v1 -e NAVIGATION_SERVICE_URL=http://navigation-service:${data.terraform_remote_state.navigation_service.outputs.navigation_service_port}/api/navigation/v1 -e AUTOMATION_SERVICE_URL=http://host.docker.internal:${local.automation_service_port}/api/automation/v1 -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
+    # meta#58: on stnet, not --network host. agent-service,
+    # navigation-service, automation-service, st-gateway and auth-service are
+    # reached by container name on stnet. NAVIGATION_SERVICE_URL and
+    # AUTOMATION_SERVICE_URL are set explicitly: their code defaults
+    # (http://localhost:8080 and http://localhost:3003, fleet-service
+    # src/config.ts) would be this container's own loopback on a bridge.
+    # No host publish (step E5): every caller (Caddy, automation-service) is a
+    # container on stnet and uses http://fleet-service:${var.fleet_service_port}.
+    "docker run -d --name fleet-service --restart unless-stopped --network stnet -e PORT=${var.fleet_service_port} -e AGENT_SERVICE_URL=http://agent-service:${data.terraform_remote_state.agent_service.outputs.agent_service_port}/api/agent/v1 -e NAVIGATION_SERVICE_URL=http://navigation-service:${data.terraform_remote_state.navigation_service.outputs.navigation_service_port}/api/navigation/v1 -e AUTOMATION_SERVICE_URL=http://automation-service:${local.automation_service_port}/api/automation/v1 -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 5 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value. With --restart unless-stopped such a
@@ -232,7 +219,7 @@ locals {
     "  docker logs --tail 50 fleet-service >&2 2>&1 || true",
     "  exit 1",
     "fi",
-    "echo \"fleet-service is healthy on stnet ($STNET_IP), published on 127.0.0.1 and ${local.docker0_gateway_ip}:${var.fleet_service_port}.\"",
+    "echo \"fleet-service is healthy on stnet ($STNET_IP); no host publish.\"",
   ]
 }
 
