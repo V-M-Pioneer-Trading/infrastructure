@@ -24,12 +24,12 @@ data "terraform_remote_state" "auth_service" {
 }
 
 locals {
-  # increment 3 Stage 4 / auth-design.md decision 9: the authnet subnet and
-  # st-gateway's fixed IP, hand-coordinated literals repeated in
-  # auth-service/main.tf and caddy/main.tf; see auth-service's locals comment
-  # for why. The fixed IP matters only to auth-service's iptables guards.
-  authnet_subnet     = "172.28.0.0/24"
-  authnet_gateway_ip = "172.28.0.10"
+  # increment 3 Stage 4 / auth-design.md decision 9: the authnet subnet, a
+  # hand-coordinated literal repeated in auth-service/main.tf; see
+  # auth-service's locals comment. meta#58 step E2 dropped st-gateway's fixed
+  # IP on it: only auth-service's iptables guards needed it, and step E1
+  # removed them.
+  authnet_subnet = "172.28.0.0/24"
   # meta#58: stnet, the shared bridge every service moves onto. Same
   # hand-coordinated literal as auth-service/main.tf (see the comment there);
   # whichever stack's bootstrap runs first creates it.
@@ -124,28 +124,23 @@ locals {
     "echo \"st-gateway stopped: exit=$(docker inspect -f '{{.State.ExitCode}}' st-gateway 2>/dev/null)\"",
     "docker logs --tail 3 st-gateway 2>&1 || true",
     "docker rm -f st-gateway >/dev/null 2>&1 || true",
-    # Dual-homed (meta#58): authnet with its fixed IP, where auth-service's
-    # iptables guards expect it, plus stnet, where moved services reach it as
-    # http://st-gateway:${var.gateway_port}. `docker create` -> `docker
+    # Dual-homed (meta#58): authnet, shared with auth-service, plus stnet,
+    # where every other service reaches it as
+    # http://st-gateway:${var.gateway_port}. No host publish and no fixed IP
+    # (step E2): every caller is a container. `docker create` -> `docker
     # network connect` -> `docker start`, never `run` then `connect`:
     # connecting a container that is already booting or restarting can fail
     # after the app has started on authnet only.
     #
-    # shortcut: -p 127.0.0.1 publish keeps the --network host callers
-    # (navigation, agent, fleet) reaching http://localhost:${var.gateway_port};
-    # remove in step E2.
-    #
-    # auth-service is reached by container name (bridge DNS), never through
-    # the localhost URL in auth-service's outputs: localhost inside this
-    # container is the container itself. AUTH_INTROSPECTION_URL is the FULL
-    # endpoint URL, used verbatim.
-    "docker create --name st-gateway --restart unless-stopped --network authnet --ip ${local.authnet_gateway_ip} -p 127.0.0.1:${var.gateway_port}:${var.gateway_port} -e PORT=${var.gateway_port} -e SPACETRADERS_BASE_URL=https://api.spacetraders.io/v2 -e AUTH_SERVICE_URL=http://auth-service:${local.auth_service_port} -e AUTH_SERVICE_SHARED_SECRET=\"$AUTH_SERVICE_SHARED_SECRET\" -e AUTH_INTROSPECTION_URL=http://auth-service:${local.auth_service_port}/auth/v1/introspect -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
-    # If the stnet connect fails, start st-gateway on authnet anyway, so the
-    # host-network callers and Caddy keep their game calls, and fail the run so
-    # the missing stnet leg is reported.
+    # auth-service is reached by container name (bridge DNS) on authnet.
+    # AUTH_INTROSPECTION_URL is the FULL endpoint URL, used verbatim.
+    "docker create --name st-gateway --restart unless-stopped --network authnet -e PORT=${var.gateway_port} -e SPACETRADERS_BASE_URL=https://api.spacetraders.io/v2 -e AUTH_SERVICE_URL=http://auth-service:${local.auth_service_port} -e AUTH_SERVICE_SHARED_SECRET=\"$AUTH_SERVICE_SHARED_SECRET\" -e AUTH_INTROSPECTION_URL=http://auth-service:${local.auth_service_port}/auth/v1/introspect -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
+    # If the stnet connect fails, start st-gateway on authnet anyway, so
+    # auth-service keeps reaching it, and fail the run so the missing stnet
+    # leg is reported.
     "if ! docker network connect stnet st-gateway; then",
     "  docker start st-gateway >/dev/null || true",
-    "  echo 'FATAL: docker network connect stnet st-gateway failed. st-gateway was started on authnet only (loopback publish intact); services on stnet cannot reach it. Re-run the association.' >&2",
+    "  echo 'FATAL: docker network connect stnet st-gateway failed. st-gateway was started on authnet only (auth-service can reach it); services on stnet cannot. Re-run the association.' >&2",
     "  exit 1",
     "fi",
     "docker start st-gateway",
@@ -174,7 +169,7 @@ locals {
     "  docker logs --tail 50 st-gateway >&2 2>&1 || true",
     "  exit 1",
     "fi",
-    "echo \"st-gateway is healthy on stnet ($STNET_IP) and authnet, published on 127.0.0.1:${var.gateway_port}.\"",
+    "echo \"st-gateway is healthy on stnet ($STNET_IP) and authnet; no host publish.\"",
   ]
 }
 
