@@ -62,6 +62,16 @@ data "terraform_remote_state" "st_gateway" {
   }
 }
 
+# meta#479: market-service's port. Apply market-service before this stack.
+data "terraform_remote_state" "market_service" {
+  backend = "s3"
+  config = {
+    bucket = var.state_bucket
+    key    = "market-service/terraform.tfstate"
+    region = var.aws_region
+  }
+}
+
 # KMS resource-based matching needs the key ARN, not the alias ARN.
 data "aws_kms_alias" "ssm" {
   name = "alias/aws/ssm"
@@ -127,6 +137,7 @@ locals {
     fleet_port      = data.terraform_remote_state.fleet_service.outputs.fleet_service_port
     automation_port = data.terraform_remote_state.automation_service.outputs.automation_service_port
     gateway_port    = data.terraform_remote_state.st_gateway.outputs.gateway_port
+    market_port     = data.terraform_remote_state.market_service.outputs.market_service_port
     auth_port       = data.terraform_remote_state.auth_service.outputs.auth_service_port
   })
 

@@ -57,6 +57,9 @@
 		handle /api/automation/* {
 			reverse_proxy automation-service:${automation_port}
 		}
+		handle /api/market/* {
+			reverse_proxy market-service:${market_port}
+		}
 		# st-gateway is internal-only; only its unauthenticated health probe is
 		# routed.
 		handle /api/st-gateway/health {

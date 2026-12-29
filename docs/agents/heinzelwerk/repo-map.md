@@ -21,7 +21,7 @@ Verified against 71ccde2 2026-10-29.
 - Routes are app-authenticated except health/status; agent-token and register are gated by `agent:reset` in auth-service. `../auth-service/src/controllers/operator.controller.ts:63,86`
 - No 0.0.0.0/0 in any `.tf`. Only ingress: TCP 443 from CloudFront origin-facing prefix list on the shared SG. `navigation-service/main.tf:194-210`
 - Prefix list = all of CloudFront, so Caddy 403s requests lacking `X-Origin-Verify`. `caddy/Caddyfile.tftpl:30,38`
-- Routed: `/api/{navigation,agent,fleet,automation}/*`, `/api/st-gateway/health`, `/api/auth/v1/{status,agent-token,register}`, `/api/auth/health`; else 404; `/auth/v1/token` deliberately unrouted. `caddy/Caddyfile.tftpl:51-92`
+- Routed: `/api/{navigation,agent,fleet,automation,market}/*`, `/api/st-gateway/health`, `/api/auth/v1/{status,agent-token,register}`, `/api/auth/health`; else 404; `/auth/v1/token` deliberately unrouted. `caddy/Caddyfile.tftpl:51-92`
 - No SSH; SSM Session Manager; IMDSv2 required. `README.md:37-38`
 
 ## Spend
