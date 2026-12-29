@@ -24,6 +24,7 @@ jobs:
           - caddy
           - ci-deploy-role
           - fleet-service
+          - market-service
           - navigation-service
           - st-gateway
     defaults:
