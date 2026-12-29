@@ -96,16 +96,32 @@ resource "aws_ssm_association" "automation_heartbeat" {
   depends_on = [aws_iam_role_policy.shared_ec2_automation_heartbeat_metric]
 }
 
-# Sum < 1 in 5 of 10 minutes, not 5 of 5: a crash loop that gets one push
-# through every few minutes must still alarm, and a deploy misses 1 to 3 points.
+# 5 of 10 minutes, not 5 of 5: a crash loop that gets one push through every few
+# minutes must still alarm, and a deploy misses 1 to 3 points. The metric is only
+# ever 1, so with missing data alone CloudWatch would look further back for real
+# points and stay OK; FILL gives every minute a value. treat_missing_data covers
+# a query that returns nothing at all.
 resource "aws_cloudwatch_metric_alarm" "automation_heartbeat" {
   alarm_name        = "spacetraders-autopilot-heartbeat"
   alarm_description = "No autopilot heartbeat: automation-service or the host is down, the armed scheduler is stuck or failing for 5 min (an unreachable agent-service counts), or the host timer broke."
 
-  namespace   = local.heartbeat_namespace
-  metric_name = "Heartbeat"
-  statistic   = "Sum"
-  period      = 60
+  metric_query {
+    id          = "heartbeat"
+    return_data = false
+
+    metric {
+      namespace   = local.heartbeat_namespace
+      metric_name = "Heartbeat"
+      period      = 60
+      stat        = "Sum"
+    }
+  }
+
+  metric_query {
+    id          = "filled"
+    expression  = "FILL(heartbeat, 0)"
+    return_data = true
+  }
 
   evaluation_periods  = 10
   datapoints_to_alarm = 5

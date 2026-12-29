@@ -472,13 +472,15 @@ document `automation-heartbeat-<instance>` in `automation-service/heartbeat.tf`)
 calls `GET /api/automation/heartbeat` on automation-service's stnet IP every
 minute. Only a success pushes one point to the metric `SpaceTraders/Autopilot`
 `Heartbeat`. The alarm `spacetraders-autopilot-heartbeat` fires when 5 of the
-last 10 minutes have no point, and mails the shared alerts topic on ALARM and on
-OK.
+last 10 minutes have no push (the newest minute can count as missing, because
+its point may not have arrived yet), and mails the shared alerts topic on ALARM
+and on OK.
 
-Expected delay: about 5 to 10 minutes for a dead service or host, 5 minutes more
-for a stuck scheduler (the route tolerates 5 minutes without a completed tick
-while armed). A normal deploy misses 1 to 3 points and does not alarm. Stopping
-the service on purpose alarms too, whatever the autopilot status.
+Expected delay: about 5 minutes for a dead service or host, about 10 for a stuck
+scheduler (the route tolerates 5 minutes without a completed tick while armed).
+One deploy (up to 3 missing minutes) does not mail; two slow deploys inside 10
+minutes can mail once, then OK. OK needs about 6 good minutes. Stopping the
+service on purpose alarms too, whatever the autopilot status.
 
 Not covered: the public path (CloudFront, Caddy), and a restart that leaves the
 autopilot armed in shadow. The service records `autopilot_resumed_in_shadow`
@@ -500,25 +502,35 @@ first.
    ```bash
    git fetch && mkdir ../shared-lf && git -c core.autocrlf=false -c core.eol=lf archive origin/main shared | tar -x -C ../shared-lf
    terraform -chdir=../shared-lf/shared init
-   terraform -chdir=../shared-lf/shared plan -out=tfplan   # 1 to add, 0 to change, 0 to destroy
-   terraform -chdir=../shared-lf/shared apply tfplan
+   terraform -chdir=../shared-lf/shared plan -out=tfplan
+   ```
+
+   Stop unless the plan says `1 to add, 0 to change, 0 to destroy`. Then:
+
+   ```bash
+   terraform -chdir=../shared-lf/shared apply tfplan; rm ../shared-lf/shared/tfplan
    ```
 
    Then click the link in the confirmation mail.
-2. On `main`, while no automation-service deploy is running:
+2. On `main`, while no automation-service deploy is running. `prod.tfvars` is
+   git-ignored and must set `state_bucket`, `ec2_instance_id` and
+   `mining_ship_symbol` (plus the two `anomaly_*` variables if Telegram paging
+   is configured). A wrong value shows up as a change to the bootstrap document.
 
    ```bash
    terraform -chdir=automation-service init
-   terraform -chdir=automation-service plan -var-file=prod.tfvars -out=tfplan   # 4 to add, 0 to change, 0 to destroy
-   terraform -chdir=automation-service apply tfplan && rm automation-service/tfplan
+   terraform -chdir=automation-service plan -var-file=prod.tfvars -out=tfplan
    ```
 
-   The plan also needs `ec2_instance_id`, `mining_ship_symbol` and, if Telegram
-   paging is configured, the two `anomaly_*` variables. A value that differs from
-   the live one shows as a change to the bootstrap document: stop then.
+   Stop unless the plan says `4 to add, 0 to change, 0 to destroy`. Then:
+
+   ```bash
+   terraform -chdir=automation-service apply tfplan; rm automation-service/tfplan
+   ```
+
    One ALARM mail right after this apply is likely: the alarm exists before the
-   first points arrive.
-3. After a few minutes the metric has points and the alarm is OK.
+   first points arrive, and OK needs about 6 good minutes.
+3. After about 6 minutes the metric has points and the alarm is OK.
 4. Test it: arm, then on the host (Session Manager) run
    `sudo docker stop automation-service`. A mail arrives within about 10 minutes.
    Run `sudo docker start automation-service`; an OK mail follows. The autopilot
