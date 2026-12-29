@@ -418,6 +418,7 @@ command_id=$(aws ssm send-command --region eu-central-1   --document-name "auth-
 #   --document-name "automation-service-bootstrap-$INSTANCE_ID"
 #   --document-name "navigation-service-bootstrap-$INSTANCE_ID"
 #   --document-name "st-gateway-bootstrap-$INSTANCE_ID"
+#   --document-name "market-service-bootstrap-$INSTANCE_ID"
 
 # wait, then verify (Success, not Failed/TimedOut)
 aws ssm get-command-invocation --region eu-central-1   --command-id "$command_id" --instance-id "$INSTANCE_ID"   --query Status --output text
@@ -450,7 +451,7 @@ Apply it before merging the automation-service CI change that sends
 ### Execution timeout
 
 The agent-service, auth-service, automation-service, fleet-service and
-navigation-service documents set `timeoutSeconds = "900"` on their
+market-service and navigation-service documents set `timeoutSeconds = "900"` on their
 `runShellScript` step (SSM's default is 3600 s). It matches how long CI waits
 (90 polls x 10 s). When it fires, SSM ends the command with status `TimedOut`
 and kills the script's process group with SIGKILL, so the bootstrap can stop

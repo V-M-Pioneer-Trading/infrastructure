@@ -77,6 +77,9 @@ locals {
     "}",
     "AUTH_INTROSPECTION_SECRET=$(read_secure_parameter ${data.terraform_remote_state.auth_service.outputs.auth_introspection_secret_parameter_name}) || exit 1",
     "[ -n \"$AUTH_INTROSPECTION_SECRET\" ] || { echo 'FATAL: AUTH_INTROSPECTION_SECRET is empty.' >&2; exit 1; }",
+    # Exported so docker run takes it by name (`-e NAME`), keeping the value
+    # off its command line and out of the host's process list.
+    "export AUTH_INTROSPECTION_SECRET",
     # Pin by sha, as in the sibling documents: the SSM allowedPattern limits the
     # value, and the case re-checks it after substitution.
     "IMAGE_TAG='{{ imageTag }}'",
@@ -96,7 +99,7 @@ locals {
     # ever be set here, or the MongoDB driver prefers it over the host role.
     # --oom-score-adj: if the host runs out of memory, the kernel takes this
     # service before a database.
-    "docker run -d --name market-service --restart unless-stopped --network stnet --memory 384m --memory-swap 384m --oom-score-adj 500 -e JAVA_TOOL_OPTIONS='${local.java_tool_options}' -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e CORS_ALLOWED_ORIGIN='${local.cors_allowed_origin}' -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
+    "docker run -d --name market-service --restart unless-stopped --network stnet --memory 384m --memory-swap 384m --oom-score-adj 500 -e JAVA_TOOL_OPTIONS='${local.java_tool_options}' -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e CORS_ALLOWED_ORIGIN='${local.cors_allowed_origin}' -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
     # Health gate, as navigation-service's (60 x 3 s for a cold JVM): `docker
     # run -d` returning 0 proves nothing under --restart unless-stopped. /health
     # answers 200 also while Atlas is unreachable ("store":"down"), so a green
