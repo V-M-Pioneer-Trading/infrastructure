@@ -92,6 +92,51 @@ images are pulled by tag at bootstrap time, the app image variables default to
 `:latest` (CI drives the actual version); the database sidecars are pinned to a
 major version so a host rebuild cannot silently upgrade the on-disk format.
 
+## Container limits and logs
+
+Every `docker run` and `docker create` in the bootstrap documents sets
+`--log-opt max-size=10m --log-opt max-file=3`: at most 30 MB of log per
+container.
+
+Each container has a memory limit (`--memory`, with `--memory-swap` equal to it;
+the host has 1846 MiB and no swap). "Measured" is **one sample at rest**
+(2026-12-31, autopilot idle in Shadow), not a peak.
+
+| Container | Limit MiB | Measured MiB | `--oom-score-adj` | Look again under load |
+| --- | --- | --- | --- | --- |
+| `market-service` | 384 | 184 | 500 | |
+| `navigation-service` | 512 | 221 (before the heap cap) | 0 | yes |
+| `agent-service` | 512 | 70 | 0 | |
+| `agent-service-mysql` | 512 | 175 | -500 | |
+| `automation-service` | 384 | 93 (no live work) | -250 | yes |
+| `automation-service-postgres` | 384 | 88 | -500 | yes |
+| `auth-service` | 256 | 86 | 0 | |
+| `fleet-service` | 256 | 24 | 0 | yes |
+| `st-gateway` | 256 | 43 | 0 | yes |
+| `caddy` | 128 | 21 | 0 | |
+
+`navigation-service` and `market-service` are JVMs: `JAVA_TOOL_OPTIONS` caps the
+heap (192 and 128 MiB) and the other areas below the limit.
+
+**The limits add up to 3584 MiB, more than the host has.** A limit is a ceiling
+for one container, not a reservation: it stops one that grows alone. If several
+grow at once the host runs out first, and the kernel kills by size plus
+`--oom-score-adj` (a point of it counts as 0.1 % of the host's memory):
+`market-service` first, then the containers at 0 (the largest first), then
+`automation-service`, and the two databases last.
+
+**A killed container restarts by itself** (`--restart unless-stopped`).
+`automation-service` comes back armed in **Shadow** if it was Live, and records
+an anomaly: re-arm Live yourself.
+
+Read the current use, limits and kills on the host (Session Manager, read only):
+
+```bash
+free -m; sudo docker stats --no-stream
+sudo docker ps -aq | xargs sudo docker inspect -f '{{.Name}} limit={{.HostConfig.Memory}} oomadj={{.HostConfig.OomScoreAdj}} restarts={{.RestartCount}} log={{.HostConfig.LogConfig.Config}}'
+sudo dmesg -T | grep -iE 'out of memory|oom-kill'
+```
+
 ## State
 
 All stacks use the shared S3 backend (`radomskyi-tfstate`, versioned + encrypted)

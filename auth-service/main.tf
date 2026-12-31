@@ -446,7 +446,8 @@ locals {
     # st-gateway and auth-service receives. That is what makes the SEPARATE
     # introspection secret load-bearing. The downgrade ends when the vault
     # moves into st-gateway and the token route disappears.
-    "docker create --name auth-service --restart unless-stopped --network authnet --memory 256m --memory-swap 256m -e NODE_OPTIONS=--max-old-space-size=192 -v ${local.data_mount}:/data -e SQLITE_DB_PATH=/data/auth.db -e PORT=${var.auth_service_port} -e ST_GATEWAY_URL=http://st-gateway:${local.st_gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e CLERK_JWT_KEY -e CLERK_ISSUER=${var.clerk_issuer} -e AUTH_SERVICE_SHARED_SECRET -e AUTH_INTROSPECTION_SECRET -e M2M_MACHINE_KEY_AUTOMATION_SERVICE -e M2M_MACHINE_KEY_AI_SERVICE -e M2M_CALLER_SECRET_AUTOMATION_SERVICE -e M2M_CALLER_SECRET_AI_SERVICE \"$IMAGE_REF\"",
+    # meta#534: limit 256 MiB as above. Measured 2026-12-31 (one sample at rest, not a peak): 86 MiB.
+    "docker create --name auth-service --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 --network authnet --memory 256m --memory-swap 256m -e NODE_OPTIONS=--max-old-space-size=192 -v ${local.data_mount}:/data -e SQLITE_DB_PATH=/data/auth.db -e PORT=${var.auth_service_port} -e ST_GATEWAY_URL=http://st-gateway:${local.st_gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e CLERK_JWT_KEY -e CLERK_ISSUER=${var.clerk_issuer} -e AUTH_SERVICE_SHARED_SECRET -e AUTH_INTROSPECTION_SECRET -e M2M_MACHINE_KEY_AUTOMATION_SERVICE -e M2M_MACHINE_KEY_AI_SERVICE -e M2M_CALLER_SECRET_AUTOMATION_SERVICE -e M2M_CALLER_SECRET_AI_SERVICE \"$IMAGE_REF\"",
     # If the stnet connect fails, start auth-service on authnet anyway, so the
     # vault stays up for st-gateway, and fail the run so the missing stnet leg
     # is reported.

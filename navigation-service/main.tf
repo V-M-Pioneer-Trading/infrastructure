@@ -67,6 +67,12 @@ resource "aws_iam_role_policy" "shared_ec2_navigation_service_ssm_parameters" {
 }
 
 locals {
+  # 2 GiB host, no swap: heap and the other JVM areas are capped below the
+  # container's 512 MiB limit, as in the market-service stack (meta#479). The
+  # image sets no JVM options of its own (without these the JVM would take a
+  # quarter of the limit, 128 MiB, as its heap).
+  java_tool_options = "-Xmx192m -Xss512k -XX:MaxMetaspaceSize=128m -XX:ReservedCodeCacheSize=48m -XX:MaxDirectMemorySize=16m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
+
   # meta#58: stnet, the shared bridge every service moves onto. A
   # hand-coordinated literal repeated in every stack whose bootstrap creates
   # it; see auth-service/main.tf's locals comment.
@@ -189,7 +195,9 @@ locals {
     # meta#570: MONGODB_SRV_HOST is the Atlas host; the service signs in there as
     # the host's AWS role. No AWS_* variable may ever be set here, or the MongoDB
     # driver prefers it over that role.
-    "docker run -d --name navigation-service --restart unless-stopped --network stnet -v /data:/data -e SQLITE_DB_PATH=/data/nav.db -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e SPRING_PROFILES_ACTIVE=prod -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
+    # Limit 512 MiB (meta#534). Measured 2026-12-31 (one sample at rest, not a peak): 221 MiB with default JVM
+    # options; look again under load. Heap cap: see local.java_tool_options.
+    "docker run -d --name navigation-service --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 --memory 512m --memory-swap 512m --network stnet -v /data:/data -e SQLITE_DB_PATH=/data/nav.db -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e SPRING_PROFILES_ACTIVE=prod -e JAVA_TOOL_OPTIONS='${local.java_tool_options}' -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 7 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value. With --restart unless-stopped such a
