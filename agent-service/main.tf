@@ -277,7 +277,16 @@ locals {
     # agent-service is its only client and reaches it as
     # agent-service-mysql:3306. The volume and image are unchanged. The wait
     # below runs inside the container (docker exec), so it needs no network.
-    "docker run -d --name agent-service-mysql --restart unless-stopped --network stnet -v /data/agent-service-mysql:/var/lib/mysql -e MYSQL_ROOT_PASSWORD=\"$MYSQL_ROOT_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" mysql:9",
+    #
+    # Memory (meta#479): mysqld held ~480 MiB of the 2 GiB host for about 2 MB
+    # of data. The two server options after the image name cut that; measured
+    # on an idle mysql:9 with a small table: 514 MiB by default, 203 MiB with
+    # performance_schema off, 145 MiB with the log buffer at 4M as well.
+    # performance_schema is MySQL's built-in instrumentation, which
+    # agent-service never queries. innodb_log_buffer_size (default 64M) only
+    # holds redo not yet flushed, and agent-service's writes are small (a few
+    # ships and contracts); a larger transaction only flushes earlier.
+    "docker run -d --name agent-service-mysql --restart unless-stopped --network stnet -v /data/agent-service-mysql:/var/lib/mysql -e MYSQL_ROOT_PASSWORD=\"$MYSQL_ROOT_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" mysql:9 --performance-schema=OFF --innodb-log-buffer-size=4M",
     # The wait fails the run (meta#58 crit 10) instead of falling through to an
     # agent-service that cannot reach its database: ~150 s, then a FATAL line,
     # container state and the last log lines, and a non-zero exit.
