@@ -380,6 +380,9 @@ locals {
     "[ -n \"$M2M_CALLER_SECRET_AUTOMATION_SERVICE\" ] || { echo 'FATAL: M2M_CALLER_SECRET_AUTOMATION_SERVICE is empty.' >&2; exit 1; }",
     "[ -n \"$M2M_CALLER_SECRET_AI_SERVICE\" ] || { echo 'FATAL: M2M_CALLER_SECRET_AI_SERVICE is empty.' >&2; exit 1; }",
     "echo 'all seven parameters read back non-empty.'",
+    # Exported so docker takes each secret by name (`-e NAME`), keeping the
+    # value off its command line and out of the host's process list (meta#499).
+    "export AUTH_SERVICE_SHARED_SECRET AUTH_INTROSPECTION_SECRET CLERK_JWT_KEY M2M_MACHINE_KEY_AUTOMATION_SERVICE M2M_MACHINE_KEY_AI_SERVICE M2M_CALLER_SECRET_AUTOMATION_SERVICE M2M_CALLER_SECRET_AI_SERVICE",
     # ------------------------------------------------------------------
     # Image digest before and after the pull. The tag is deliberately NOT
     # pinned — `:latest` is how every stack on this host deploys — so the
@@ -443,7 +446,7 @@ locals {
     # st-gateway and auth-service receives. That is what makes the SEPARATE
     # introspection secret load-bearing. The downgrade ends when the vault
     # moves into st-gateway and the token route disappears.
-    "docker create --name auth-service --restart unless-stopped --network authnet --memory 256m --memory-swap 256m -e NODE_OPTIONS=--max-old-space-size=192 -v ${local.data_mount}:/data -e SQLITE_DB_PATH=/data/auth.db -e PORT=${var.auth_service_port} -e ST_GATEWAY_URL=http://st-gateway:${local.st_gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e CLERK_JWT_KEY=\"$CLERK_JWT_KEY\" -e CLERK_ISSUER=${var.clerk_issuer} -e AUTH_SERVICE_SHARED_SECRET=\"$AUTH_SERVICE_SHARED_SECRET\" -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" -e M2M_MACHINE_KEY_AUTOMATION_SERVICE=\"$M2M_MACHINE_KEY_AUTOMATION_SERVICE\" -e M2M_MACHINE_KEY_AI_SERVICE=\"$M2M_MACHINE_KEY_AI_SERVICE\" -e M2M_CALLER_SECRET_AUTOMATION_SERVICE=\"$M2M_CALLER_SECRET_AUTOMATION_SERVICE\" -e M2M_CALLER_SECRET_AI_SERVICE=\"$M2M_CALLER_SECRET_AI_SERVICE\" \"$IMAGE_REF\"",
+    "docker create --name auth-service --restart unless-stopped --network authnet --memory 256m --memory-swap 256m -e NODE_OPTIONS=--max-old-space-size=192 -v ${local.data_mount}:/data -e SQLITE_DB_PATH=/data/auth.db -e PORT=${var.auth_service_port} -e ST_GATEWAY_URL=http://st-gateway:${local.st_gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e CLERK_JWT_KEY -e CLERK_ISSUER=${var.clerk_issuer} -e AUTH_SERVICE_SHARED_SECRET -e AUTH_INTROSPECTION_SECRET -e M2M_MACHINE_KEY_AUTOMATION_SERVICE -e M2M_MACHINE_KEY_AI_SERVICE -e M2M_CALLER_SECRET_AUTOMATION_SERVICE -e M2M_CALLER_SECRET_AI_SERVICE \"$IMAGE_REF\"",
     # If the stnet connect fails, start auth-service on authnet anyway, so the
     # vault stays up for st-gateway, and fail the run so the missing stnet leg
     # is reported.

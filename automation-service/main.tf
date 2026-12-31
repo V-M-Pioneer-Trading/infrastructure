@@ -297,6 +297,10 @@ locals {
     "[ -n \"$POSTGRES_PASSWORD\" ] || { echo 'FATAL: POSTGRES_PASSWORD is empty.' >&2; exit 1; }",
     "[ -n \"$AUTH_INTROSPECTION_SECRET\" ] || { echo 'FATAL: AUTH_INTROSPECTION_SECRET is empty.' >&2; exit 1; }",
     "[ -n \"$AUTH_M2M_CALLER_SECRET\" ] || { echo 'FATAL: AUTH_M2M_CALLER_SECRET is empty.' >&2; exit 1; }",
+    # Exported so docker takes each secret by name (`-e NAME`), keeping the
+    # value off its command line and out of the host's process list (meta#499).
+    "export POSTGRES_PASSWORD AUTH_INTROSPECTION_SECRET AUTH_M2M_CALLER_SECRET",
+    "export DATABASE_URL=\"postgres://postgres:$POSTGRES_PASSWORD@automation-service-postgres:5432/automation\"",
     # automation-service#47: the anomaly webhook URL is optional. ParameterNotFound
     # means "not configured" and the container gets neither variable (the
     # service then records anomalies without paging). Any other failure
@@ -386,7 +390,7 @@ locals {
     # client and reaches it as automation-service-postgres:5432. The volume
     # and image are unchanged. The wait below runs inside the container
     # (docker exec), so it needs no network.
-    "docker run -d --name automation-service-postgres --restart unless-stopped --network stnet -v /data/automation-service-postgres/pgdata:/var/lib/postgresql/data -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=\"$POSTGRES_PASSWORD\" -e POSTGRES_DB=automation postgres:16-alpine",
+    "docker run -d --name automation-service-postgres --restart unless-stopped --network stnet -v /data/automation-service-postgres/pgdata:/var/lib/postgresql/data -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD -e POSTGRES_DB=automation postgres:16-alpine",
     # The wait fails the run (meta#58 crit 10) instead of falling through to an
     # automation-service that cannot reach its database: ~150 s, then a FATAL
     # line, container state and the last log lines, and a non-zero exit.
@@ -414,7 +418,7 @@ locals {
     # No host publish (step E6): every caller (Caddy, agent-service,
     # fleet-service) is a container on stnet and uses
     # http://automation-service:${var.automation_service_port}.
-    "docker run -d --name automation-service --restart unless-stopped --network stnet -e PORT=${var.automation_service_port} -e DATABASE_URL=\"postgres://postgres:$POSTGRES_PASSWORD@automation-service-postgres:5432/automation\" -e NAVIGATION_SERVICE_URL=http://navigation-service:${data.terraform_remote_state.navigation_service.outputs.navigation_service_port}/api/navigation/v1 -e AGENT_SERVICE_URL=http://agent-service:${data.terraform_remote_state.agent_service.outputs.agent_service_port}/api/agent/v1 -e FLEET_SERVICE_URL=http://fleet-service:${data.terraform_remote_state.fleet_service.outputs.fleet_service_port}/api/fleet/v1 -e MINING_SHIP_SYMBOL=${var.mining_ship_symbol} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" -e AUTH_M2M_TOKEN_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_m2m_token_url} -e AUTH_M2M_CALLER_SECRET=\"$AUTH_M2M_CALLER_SECRET\" $ANOMALY_WEBHOOK_DOCKER_ENV \"$IMAGE_REF\"",
+    "docker run -d --name automation-service --restart unless-stopped --network stnet -e PORT=${var.automation_service_port} -e DATABASE_URL -e NAVIGATION_SERVICE_URL=http://navigation-service:${data.terraform_remote_state.navigation_service.outputs.navigation_service_port}/api/navigation/v1 -e AGENT_SERVICE_URL=http://agent-service:${data.terraform_remote_state.agent_service.outputs.agent_service_port}/api/agent/v1 -e FLEET_SERVICE_URL=http://fleet-service:${data.terraform_remote_state.fleet_service.outputs.fleet_service_port}/api/fleet/v1 -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET -e AUTH_M2M_TOKEN_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_m2m_token_url} -e AUTH_M2M_CALLER_SECRET $ANOMALY_WEBHOOK_DOCKER_ENV \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 8 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value. With --restart unless-stopped such a

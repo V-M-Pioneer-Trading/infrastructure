@@ -256,6 +256,9 @@ locals {
     # (st-gateway/), which also reads the vault secret this one used to.
     "AUTH_INTROSPECTION_SECRET=$(read_secure_parameter ${data.terraform_remote_state.auth_service.outputs.auth_introspection_secret_parameter_name}) || exit 1",
     "[ -n \"$AUTH_INTROSPECTION_SECRET\" ] || { echo 'FATAL: AUTH_INTROSPECTION_SECRET is empty.' >&2; exit 1; }",
+    # Exported so docker takes each secret by name (`-e NAME`), keeping the
+    # value off its command line and out of the host's process list (meta#499).
+    "export MYSQL_ROOT_PASSWORD MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" AUTH_INTROSPECTION_SECRET",
     # Data safety (meta#58 crit 10): a graceful stop first, so MySQL flushes
     # and shuts InnoDB down cleanly instead of `rm -f` SIGKILLing it. 60 s is
     # above MySQL's own shutdown time on this small database; `|| true`: no
@@ -286,13 +289,15 @@ locals {
     # agent-service never queries. innodb_log_buffer_size (default 64M) only
     # holds redo not yet flushed, and agent-service's writes are small (a few
     # ships and contracts); a larger transaction only flushes earlier.
-    "docker run -d --name agent-service-mysql --restart unless-stopped --network stnet -v /data/agent-service-mysql:/var/lib/mysql -e MYSQL_ROOT_PASSWORD=\"$MYSQL_ROOT_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" mysql:9 --performance-schema=OFF --innodb-log-buffer-size=4M",
+    "docker run -d --name agent-service-mysql --restart unless-stopped --network stnet -v /data/agent-service-mysql:/var/lib/mysql -e MYSQL_ROOT_PASSWORD -e MYSQL_DATABASE=vnm-agent-db -e MYSQL_USER=user -e MYSQL_PASSWORD mysql:9 --performance-schema=OFF --innodb-log-buffer-size=4M",
     # The wait fails the run (meta#58 crit 10) instead of falling through to an
     # agent-service that cannot reach its database: ~150 s, then a FATAL line,
     # container state and the last log lines, and a non-zero exit.
+    # No password: `mysqladmin ping` exits 0 as soon as the server answers,
+    # even with "Access denied", and -p would put it on a command line.
     "MYSQL_READY=no",
     "for _ in $(seq 1 30); do",
-    "  if docker exec agent-service-mysql mysqladmin ping -h localhost -u root -p\"$MYSQL_ROOT_PASSWORD\" >/dev/null 2>&1; then",
+    "  if docker exec agent-service-mysql mysqladmin ping -h localhost -u root >/dev/null 2>&1; then",
     "    MYSQL_READY=yes",
     "    break",
     "  fi",
@@ -353,7 +358,7 @@ locals {
     # meta#570: MONGODB_SRV_HOST is the Atlas host; the service signs in there as
     # the host's AWS role. No AWS_* variable may ever be set here, or the MongoDB
     # driver prefers it over that role.
-    "docker run -d --name agent-service --restart unless-stopped --network stnet --memory 512m --memory-swap 512m -e NODE_OPTIONS=--max-old-space-size=384 -e MYSQL_HOST=agent-service-mysql -e MYSQL_PORT=3306 -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e AUTOMATION_SERVICE_URL=http://automation-service:${local.automation_service_port}/api/automation/v1 -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
+    "docker run -d --name agent-service --restart unless-stopped --network stnet --memory 512m --memory-swap 512m -e NODE_OPTIONS=--max-old-space-size=384 -e MYSQL_HOST=agent-service-mysql -e MYSQL_PORT=3306 -e MYSQL_USER=user -e MYSQL_PASSWORD -e MYSQL_DATABASE=vnm-agent-db -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e AUTOMATION_SERVICE_URL=http://automation-service:${local.automation_service_port}/api/automation/v1 -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 6 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value, and it reads them before waiting for MySQL.
