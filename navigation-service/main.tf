@@ -192,12 +192,15 @@ locals {
     #
     # Token verification is auth-service's (decision 21, meta#80); this service
     # holds no Clerk verification key.
+    # meta#577: the container mounts nothing; its data is in Atlas. The volume
+    # stays mounted on the host at /data (above): the other services' volumes are
+    # mounted below it.
     # meta#570: MONGODB_SRV_HOST is the Atlas host; the service signs in there as
     # the host's AWS role. No AWS_* variable may ever be set here, or the MongoDB
     # driver prefers it over that role.
     # Limit 512 MiB (meta#534). Measured 2026-12-31 (one sample at rest, not a peak): 221 MiB with default JVM
     # options; look again under load. Heap cap: see local.java_tool_options.
-    "docker run -d --name navigation-service --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 --memory 512m --memory-swap 512m --network stnet -v /data:/data -e SQLITE_DB_PATH=/data/nav.db -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e SPRING_PROFILES_ACTIVE=prod -e JAVA_TOOL_OPTIONS='${local.java_tool_options}' -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
+    "docker run -d --name navigation-service --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 --memory 512m --memory-swap 512m --network stnet -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e SPRING_PROFILES_ACTIVE=prod -e JAVA_TOOL_OPTIONS='${local.java_tool_options}' -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 7 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value. With --restart unless-stopped such a
@@ -277,7 +280,7 @@ resource "aws_volume_attachment" "navigation_service_data" {
 }
 
 # ============================================================
-# Daily EBS snapshots for the nav.db data volume (7-day retention)
+# Daily EBS snapshots for the data volume mounted at /data (7-day retention)
 # ============================================================
 
 resource "aws_iam_role" "dlm_lifecycle" {
