@@ -6,7 +6,7 @@ Verified against 71ccde2 2026-10-29.
 - No root `.tf`; 7 independent stacks, each = main/variables/outputs/versions.tf + `.terraform.lock.hcl`. `.github/workflows/terraform.yml:17-19`
 
 ## Stacks
-- `navigation-service/`: container (stnet) with SQLite on EBS `/data`, DLM, KMS-decrypt policy, the single shared SG ingress rule. `navigation-service/main.tf:41,159,203,212,251`
+- `navigation-service/`: container (stnet, data in Atlas), the EBS volume mounted on the host at `/data`, DLM, KMS-decrypt policy, the single shared SG ingress rule. `navigation-service/main.tf:41,159,203,212,251`
 - `agent-service/`: agent-service + MySQL sidecar (both stnet, no publish), EBS, DLM, 2 random DB passwords in SSM. st-gateway moved to `st-gateway/` (meta#58). `agent-service/main.tf:38-58,91,130,259,306,368`
 - `auth-service/`: container dual-homed on authnet and stnet, no publish, SQLite on EBS, DLM, 7 SecureString params (shared, introspection, clerk jwt, 2 machine keys, 2 caller secrets). `auth-service/main.tf:26-108,150,189,521`; table `README.md:90-98`
 - `fleet-service/`: container (stnet) + KMS-decrypt policy + SSM doc. `fleet-service/main.tf:47,143,173`

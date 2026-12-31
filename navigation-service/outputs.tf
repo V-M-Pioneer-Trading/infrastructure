@@ -14,6 +14,6 @@ output "navigation_service_ec2_ip" {
 }
 
 output "navigation_service_data_volume_id" {
-  description = "Encrypted EBS volume ID mounted at /data for SQLite persistence."
+  description = "Encrypted EBS volume ID mounted at /data on the host (no container mounts it, meta#577)."
   value       = aws_ebs_volume.navigation_service_data.id
 }
