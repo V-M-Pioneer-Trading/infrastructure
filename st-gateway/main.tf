@@ -137,7 +137,8 @@ locals {
     #
     # auth-service is reached by container name (bridge DNS) on authnet.
     # AUTH_INTROSPECTION_URL is the FULL endpoint URL, used verbatim.
-    "docker create --name st-gateway --restart unless-stopped --network authnet -e PORT=${var.gateway_port} -e SPACETRADERS_BASE_URL=https://api.spacetraders.io/v2 -e AUTH_SERVICE_URL=http://auth-service:${local.auth_service_port} -e AUTH_SERVICE_SHARED_SECRET -e AUTH_INTROSPECTION_URL=http://auth-service:${local.auth_service_port}/auth/v1/introspect -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
+    # Limit 256 MiB (meta#534). Measured 2026-12-31 (one sample at rest, not a peak): 43 MiB; look again under load.
+    "docker create --name st-gateway --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 --memory 256m --memory-swap 256m --network authnet -e PORT=${var.gateway_port} -e SPACETRADERS_BASE_URL=https://api.spacetraders.io/v2 -e AUTH_SERVICE_URL=http://auth-service:${local.auth_service_port} -e AUTH_SERVICE_SHARED_SECRET -e AUTH_INTROSPECTION_URL=http://auth-service:${local.auth_service_port}/auth/v1/introspect -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
     # If the stnet connect fails, start st-gateway on authnet anyway, so
     # auth-service keeps reaching it, and fail the run so the missing stnet
     # leg is reported.

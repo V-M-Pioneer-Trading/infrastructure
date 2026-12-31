@@ -99,7 +99,8 @@ locals {
     # ever be set here, or the MongoDB driver prefers it over the host role.
     # --oom-score-adj: if the host runs out of memory, the kernel takes this
     # service before a database.
-    "docker run -d --name market-service --restart unless-stopped --network stnet --memory 384m --memory-swap 384m --oom-score-adj 500 -e JAVA_TOOL_OPTIONS='${local.java_tool_options}' -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e CORS_ALLOWED_ORIGIN='${local.cors_allowed_origin}' -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
+    # meta#534: limit 384 MiB as above. Measured 2026-12-31 (one sample at rest, not a peak): 184 MiB.
+    "docker run -d --name market-service --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 --network stnet --memory 384m --memory-swap 384m --oom-score-adj 500 -e JAVA_TOOL_OPTIONS='${local.java_tool_options}' -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e CORS_ALLOWED_ORIGIN='${local.cors_allowed_origin}' -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
     # Health gate, as navigation-service's (60 x 3 s for a cold JVM): `docker
     # run -d` returning 0 proves nothing under --restart unless-stopped. /health
     # answers 200 also while Atlas is unreachable ("store":"down"), so a green

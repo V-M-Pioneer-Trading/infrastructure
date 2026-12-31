@@ -289,7 +289,12 @@ locals {
     # agent-service never queries. innodb_log_buffer_size (default 64M) only
     # holds redo not yet flushed, and agent-service's writes are small (a few
     # ships and contracts); a larger transaction only flushes earlier.
-    "docker run -d --name agent-service-mysql --restart unless-stopped --network stnet -v /data/agent-service-mysql:/var/lib/mysql -e MYSQL_ROOT_PASSWORD -e MYSQL_DATABASE=vnm-agent-db -e MYSQL_USER=user -e MYSQL_PASSWORD mysql:9 --performance-schema=OFF --innodb-log-buffer-size=4M",
+    # Limit 512 MiB (meta#534). Measured 2026-12-31 (one sample at rest, not a peak): 175 MiB.
+    # InnoDB buffer pool is at its 128 MiB default, so only a runaway reaches it;
+    # an OOM kill restarts the container and InnoDB recovers from its redo log.
+    # --oom-score-adj -500: when the whole host runs out, the kernel takes a
+    # database last.
+    "docker run -d --name agent-service-mysql --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 --memory 512m --memory-swap 512m --oom-score-adj -500 --network stnet -v /data/agent-service-mysql:/var/lib/mysql -e MYSQL_ROOT_PASSWORD -e MYSQL_DATABASE=vnm-agent-db -e MYSQL_USER=user -e MYSQL_PASSWORD mysql:9 --performance-schema=OFF --innodb-log-buffer-size=4M",
     # The wait fails the run (meta#58 crit 10) instead of falling through to an
     # agent-service that cannot reach its database: ~150 s, then a FATAL line,
     # container state and the last log lines, and a non-zero exit.
@@ -358,7 +363,8 @@ locals {
     # meta#570: MONGODB_SRV_HOST is the Atlas host; the service signs in there as
     # the host's AWS role. No AWS_* variable may ever be set here, or the MongoDB
     # driver prefers it over that role.
-    "docker run -d --name agent-service --restart unless-stopped --network stnet --memory 512m --memory-swap 512m -e NODE_OPTIONS=--max-old-space-size=384 -e MYSQL_HOST=agent-service-mysql -e MYSQL_PORT=3306 -e MYSQL_USER=user -e MYSQL_PASSWORD -e MYSQL_DATABASE=vnm-agent-db -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e AUTOMATION_SERVICE_URL=http://automation-service:${local.automation_service_port}/api/automation/v1 -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
+    # meta#534: limit 512 MiB as above. Measured 2026-12-31 (one sample at rest, not a peak): 70 MiB.
+    "docker run -d --name agent-service --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 --network stnet --memory 512m --memory-swap 512m -e NODE_OPTIONS=--max-old-space-size=384 -e MYSQL_HOST=agent-service-mysql -e MYSQL_PORT=3306 -e MYSQL_USER=user -e MYSQL_PASSWORD -e MYSQL_DATABASE=vnm-agent-db -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e AUTOMATION_SERVICE_URL=http://automation-service:${local.automation_service_port}/api/automation/v1 -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 6 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value, and it reads them before waiting for MySQL.

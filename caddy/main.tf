@@ -182,7 +182,7 @@ locals {
     # ends the run non-zero and leaves the running caddy and the live
     # Caddyfile alone. The Caddyfile's env placeholders need the same env as
     # the real container.
-    "if ! docker run --rm -v /opt/caddy/Caddyfile.new:/etc/caddy/Caddyfile:ro -e AWS_REGION=${var.aws_region} -e CADDY_DOMAIN=${var.backend_domain} -e ORIGIN_VERIFY_SECRET caddy-route53:latest caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >&2; then",
+    "if ! docker run --rm --log-opt max-size=10m --log-opt max-file=3 -v /opt/caddy/Caddyfile.new:/etc/caddy/Caddyfile:ro -e AWS_REGION=${var.aws_region} -e CADDY_DOMAIN=${var.backend_domain} -e ORIGIN_VERIFY_SECRET caddy-route53:latest caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >&2; then",
     "  echo 'FATAL: caddy validate rejected the new Caddyfile. The running caddy and /opt/caddy/Caddyfile were left unchanged; the rejected file is /opt/caddy/Caddyfile.new.' >&2",
     "  exit 1",
     "fi",
@@ -198,7 +198,8 @@ locals {
     # Caddy loads the stored cert instead of re-issuing (and risking Let's
     # Encrypt rate limits). They do not survive host replacement — a
     # deliberate, rare event — after which Caddy re-issues automatically.
-    "docker run -d --name caddy --restart unless-stopped --network stnet -p 443:443 -v /opt/caddy/Caddyfile:/etc/caddy/Caddyfile:ro -v caddy_data:/data -v caddy_config:/config -e AWS_REGION=${var.aws_region} -e CADDY_DOMAIN=${var.backend_domain} -e ORIGIN_VERIFY_SECRET caddy-route53:latest",
+    # Limit 128 MiB (meta#534). Measured 2026-12-31 (one sample at rest, not a peak): 21 MiB.
+    "docker run -d --name caddy --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 --memory 128m --memory-swap 128m --network stnet -p 443:443 -v /opt/caddy/Caddyfile:/etc/caddy/Caddyfile:ro -v caddy_data:/data -v caddy_config:/config -e AWS_REGION=${var.aws_region} -e CADDY_DOMAIN=${var.backend_domain} -e ORIGIN_VERIFY_SECRET caddy-route53:latest",
     # Health gate (meta#58): `docker run -d` returning 0 only means the
     # container exists. Poll the public route end to end, 30 attempts of up
     # to 2 s plus a 3 s pause (~150 s worst case): TLS on 443, the
