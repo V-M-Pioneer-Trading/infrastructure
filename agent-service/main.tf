@@ -350,7 +350,10 @@ locals {
     # No host publish (step E4): every caller (Caddy, fleet-service,
     # automation-service) is a container on stnet and uses
     # http://agent-service:${var.agent_service_port}.
-    "docker run -d --name agent-service --restart unless-stopped --network stnet --memory 512m --memory-swap 512m -e NODE_OPTIONS=--max-old-space-size=384 -e MYSQL_HOST=agent-service-mysql -e MYSQL_PORT=3306 -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e AUTOMATION_SERVICE_URL=http://automation-service:${local.automation_service_port}/api/automation/v1 -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
+    # meta#570: MONGODB_SRV_HOST is the Atlas host; the service signs in there as
+    # the host's AWS role. No AWS_* variable may ever be set here, or the MongoDB
+    # driver prefers it over that role.
+    "docker run -d --name agent-service --restart unless-stopped --network stnet --memory 512m --memory-swap 512m -e NODE_OPTIONS=--max-old-space-size=384 -e MYSQL_HOST=agent-service-mysql -e MYSQL_PORT=3306 -e MYSQL_USER=user -e MYSQL_PASSWORD=\"$MYSQL_APP_PASSWORD\" -e MYSQL_DATABASE=vnm-agent-db -e MONGODB_SRV_HOST='${var.mongodb_srv_host}' -e CORS_ALLOWED_ORIGIN=${var.cors_allowed_origin} -e ST_GATEWAY_URL=http://st-gateway:${data.terraform_remote_state.st_gateway.outputs.gateway_port} -e AUTOMATION_SERVICE_URL=http://automation-service:${local.automation_service_port}/api/automation/v1 -e AUTH_INTROSPECTION_URL=${data.terraform_remote_state.auth_service.outputs.auth_stnet_introspection_url} -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
     # `docker run -d` returning 0 only means the container was created. From
     # meta#80 step 6 the image refuses to start on a missing or bad
     # AUTH_INTROSPECTION_* value, and it reads them before waiting for MySQL.
