@@ -88,6 +88,9 @@ locals {
     "AUTH_INTROSPECTION_SECRET=$(read_secure_parameter ${data.terraform_remote_state.auth_service.outputs.auth_introspection_secret_parameter_name}) || exit 1",
     "[ -n \"$AUTH_SERVICE_SHARED_SECRET\" ] || { echo 'FATAL: AUTH_SERVICE_SHARED_SECRET is empty.' >&2; exit 1; }",
     "[ -n \"$AUTH_INTROSPECTION_SECRET\" ] || { echo 'FATAL: AUTH_INTROSPECTION_SECRET is empty.' >&2; exit 1; }",
+    # Exported so docker takes each secret by name (`-e NAME`), keeping the
+    # value off its command line and out of the host's process list (meta#499).
+    "export AUTH_SERVICE_SHARED_SECRET AUTH_INTROSPECTION_SECRET",
     # Idempotent: see auth-service/main.tf's identical lines. The last stnet
     # clause covers a race with another stack's bootstrap creating it first.
     "docker network inspect authnet >/dev/null 2>&1 || docker network create --subnet ${local.authnet_subnet} authnet",
@@ -134,7 +137,7 @@ locals {
     #
     # auth-service is reached by container name (bridge DNS) on authnet.
     # AUTH_INTROSPECTION_URL is the FULL endpoint URL, used verbatim.
-    "docker create --name st-gateway --restart unless-stopped --network authnet -e PORT=${var.gateway_port} -e SPACETRADERS_BASE_URL=https://api.spacetraders.io/v2 -e AUTH_SERVICE_URL=http://auth-service:${local.auth_service_port} -e AUTH_SERVICE_SHARED_SECRET=\"$AUTH_SERVICE_SHARED_SECRET\" -e AUTH_INTROSPECTION_URL=http://auth-service:${local.auth_service_port}/auth/v1/introspect -e AUTH_INTROSPECTION_SECRET=\"$AUTH_INTROSPECTION_SECRET\" \"$IMAGE_REF\"",
+    "docker create --name st-gateway --restart unless-stopped --network authnet -e PORT=${var.gateway_port} -e SPACETRADERS_BASE_URL=https://api.spacetraders.io/v2 -e AUTH_SERVICE_URL=http://auth-service:${local.auth_service_port} -e AUTH_SERVICE_SHARED_SECRET -e AUTH_INTROSPECTION_URL=http://auth-service:${local.auth_service_port}/auth/v1/introspect -e AUTH_INTROSPECTION_SECRET \"$IMAGE_REF\"",
     # If the stnet connect fails, start st-gateway on authnet anyway, so
     # auth-service keeps reaching it, and fail the run so the missing stnet
     # leg is reported.

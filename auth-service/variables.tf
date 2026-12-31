@@ -14,11 +14,10 @@ variable "ec2_instance_id" {
   type        = string
 }
 
-# 3005: agent-service (80), navigation-service (8080), fleet-service (3001),
-# st-gateway (3002), automation-service (3003) and ai-service (3004) are
-# already claimed on this --network host EC2 instance — see each service's
-# own stack. Not yet reachable from anywhere (no Caddy route, no CloudFront
-# behavior — that's increment 3 Stage 4); this only needs to not collide.
+# The port auth-service listens on inside its container. Each service runs on a
+# Docker bridge with its own ports and auth-service publishes none on the host.
+# Callers use http://auth-service:<port>; from outside, Caddy routes only the
+# paths listed in caddy/Caddyfile.tftpl.
 variable "auth_service_port" {
   description = "Port auth-service listens on on the shared EC2 host."
   type        = number

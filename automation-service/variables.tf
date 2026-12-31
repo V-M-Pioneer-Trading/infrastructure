@@ -74,10 +74,3 @@ variable "anomaly_telegram_chat_id" {
     error_message = "anomaly_telegram_chat_id is required when anomaly_webhook_format is telegram, and must be empty otherwise."
   }
 }
-
-# No sensible default — the mining loop is tracer-bullet single-ship (meta#9),
-# so this pins which ship in the fleet actually runs it in prod.
-variable "mining_ship_symbol" {
-  description = "SpaceTraders ship symbol automation-service's mining autopilot drives."
-  type        = string
-}

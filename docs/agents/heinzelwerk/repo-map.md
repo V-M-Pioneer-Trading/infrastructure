@@ -56,7 +56,7 @@ Verified against 71ccde2 2026-10-29.
 ## Build / run
 - Validate (no creds): `terraform -chdir=<stack> fmt -check -recursive` / `init -backend=false` / `validate`. `README.md:441-443`
 - Plan needs AWS creds + S3 state + git-ignored `*.tfvars`. `.gitignore:5-7` (`auth-service/versions.tf:4-9`)
-- Required vars, no default: `state_bucket` + `ec2_instance_id` in all but ci-deploy-role (e.g. `auth-service/variables.tf:7,12`); `mining_ship_symbol` `automation-service/variables.tf:80`; `clerk_jwt_key`, `m2m_machine_key_automation_service`, `m2m_machine_key_ai_service` (sensitive) `auth-service/variables.tf:53-78`
+- Required vars, no default: `state_bucket` + `ec2_instance_id` in all but ci-deploy-role (e.g. `auth-service/variables.tf:7,12`); `clerk_jwt_key`, `m2m_machine_key_automation_service`, `m2m_machine_key_ai_service` (sensitive) `auth-service/variables.tf:53-78`
 - ci-deploy-role hardcodes the bucket, no required vars. `ci-deploy-role/main.tf:13`; `ci-deploy-role/variables.tf:1`
 - Providers: hashicorp/aws `~> 6.60` all stacks; hashicorp/random `~> 3.6` only agent, auth, automation. `auth-service/versions.tf:11-19`; `required_version >= 1.10.0` `auth-service/versions.tf:2`
 
